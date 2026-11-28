@@ -35,7 +35,9 @@ _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}              # 
 
 
 class FFmpegError(RuntimeError):
-    pass
+    def __init__(self, message: str, stderr: str = ""):
+        super().__init__(message)
+        self.stderr = stderr
 
 
 # --------------------------------------------------------------------------- binaries
@@ -230,10 +232,29 @@ def _failure_hints(stderr: str, args: list[str], cwd: str | Path | None) -> list
     if re.search(r"font", text, re.I) and re.search(r"(cannot|could not|unable|error)", text, re.I):
         hints.append("font problem: on Windows, drawtext/subtitles paths must be escaped, e.g. "
                      "C\\:/Windows/Fonts/arial.ttf (forward slashes, escaped drive colon).")
+    if re.search(r"Error parsing a filter description|Error parsing filterchain|No option name near|"
+                 r"Undefined constant or missing", text, re.I):
+        hints.append("filter graph syntax error: separate filter options with ':' outside quoted values; "
+                     "for overlay timing use enable='between(t,1,2)' or enable='gte(t,1)*lte(t,2)'.")
     return hints
 
 
+_ENCODER_ERRORS = (
+    "unknown encoder",
+    "error while opening encoder",
+    "failed to initialize encoder",
+    "encoder not found",
+)
+
+
+def encoder_failure(exc: FFmpegError) -> bool:
+    """True only when ffmpeg explicitly blames the encoder (not the filter graph or an input)."""
+    text = (getattr(exc, "stderr", "") or str(exc)).lower()
+    return any(pattern in text for pattern in _ENCODER_ERRORS)
+
+
 # --------------------------------------------------------------------------- running ffmpeg
+
 
 def validate_output(path: str | Path, *, min_bytes: int = 1, since: float | None = None,
                     label: str = "ffmpeg") -> Path:
@@ -276,7 +297,9 @@ def run(args: list[str], *, label: str = "ffmpeg", cwd: str | Path | None = None
 
     ``expect_output`` / ``min_output_bytes`` are optional: when given, the file is validated after a
     successful run, and removed if the run fails (so a partial file is never mistaken for a good one).
-    Relative ``expect_output`` paths are resolved against ``cwd``, like ffmpeg does.
+    A final argument with a media/image extension is treated as the output automatically, so callers
+    cannot accidentally keep a truncated file after a failed render. Relative paths are resolved
+    against ``cwd``, like ffmpeg does.
     """
     str_args = _normalise_args(args)
     cmd = [ffmpeg_bin(), "-hide_banner", "-nostdin", "-nostats", "-loglevel", "error", "-y", *str_args]
@@ -286,9 +309,16 @@ def run(args: list[str], *, label: str = "ffmpeg", cwd: str | Path | None = None
     if _IS_WINDOWS and len(subprocess.list2cmdline(cmd)) > _MAX_WIN_CMDLINE:
         raise FFmpegError(f"{label}: command line is too long for Windows "
                           f"({len(subprocess.list2cmdline(cmd))} chars, limit ~32767). "
-                          "Move the filter graph into a file and use -filter_complex_script.")
+                          "Shorten the work path or reduce the number of inputs; not every ffmpeg "
+                          "build supports -filter_complex_script.")
+
+    if expect_output is None and str_args:
+        last = str_args[-1]
+        if not last.startswith("-") and Path(last).suffix.lower() in _CONTAINER_EXTS | _IMAGE_EXTS:
+            expect_output = last
 
     out_path: Path | None = None
+
     if expect_output is not None:
         out_path = Path(expect_output)
         if not out_path.is_absolute() and cwd is not None:
@@ -323,7 +353,7 @@ def run(args: list[str], *, label: str = "ffmpeg", cwd: str | Path | None = None
         if hints:
             parts.append("Hints:\n" + "\n".join(f" - {h}" for h in hints))
         parts.append(f"Command: {_fmt_cmd(cmd, 1500)}")
-        raise FFmpegError("\n".join(parts))
+        raise FFmpegError("\n".join(parts), stderr)
 
     if proc.stderr and proc.stderr.strip():
         log.debug("%s warnings:\n%s", label, _tail(proc.stderr))

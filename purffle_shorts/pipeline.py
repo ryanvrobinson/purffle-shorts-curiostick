@@ -683,10 +683,11 @@ class Studio:
             qc_report = QualityGate(s).check(Result(
                 ok=True, video=video, folder=folder, status="rendered"))
             if not qc_report.passed:
-                log.warning("QC gate reported %d automated failure(s): %s",
-                            len(qc_report.automated_failures), qc_report.summary)
                 for adv in qc_report.heuristic_advisories:
                     log.info("QC advisory (%s): %s", adv.name, adv.message)
+                raise RuntimeError(
+                    f"Quality gate failed: {qc_report.summary}. "
+                    f"Video cannot progress to publishing with unresolved automated failures.")
 
             rid = self.history.add_video(
                 subject=pick.subject, source=pick.source, topic=script.topic, style=script.style,

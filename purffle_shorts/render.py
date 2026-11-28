@@ -5,6 +5,7 @@ ducked background music and loudness normalisation. No MoviePy, no ImageMagick."
 from __future__ import annotations
 
 import concurrent.futures
+import hashlib
 import logging
 import sys
 from dataclasses import replace
@@ -102,14 +103,15 @@ def prepare_segment(item: MediaItem, seconds: float, idx: int, settings: Setting
                 lo = min(0.5, max_start)
                 hi = max(lo, min(max_start, src * 0.35))
                 # Use a deterministic pseudo-random value based on segment index and clip duration.
-                deterministic_offset = (hash(item.key) + idx * 7) % 10000 / 10000.0
+                digest = hashlib.sha256(f"{item.key}:{idx}".encode("utf-8")).digest()
+                deterministic_offset = int.from_bytes(digest[:4], "big") / 0xFFFFFFFF
                 start_pos = lo + deterministic_offset * (hi - lo)
                 # Use -ss after -i for frame-accurate seeking to avoid timestamp issues with VFR
                 pre = ["-ss", f"{start_pos:.2f}"]
             # Force constant frame rate via the fps filter (vsync is not universally supported).
             ffmpeg.run([*pre, "-i", str(item.path), "-t", f"{seconds:.3f}", "-an",
                         "-vf", f"{cover},fps={F}:round=near{grade}", *enc, "-frames:v", str(frames), str(out)],
-                       label=f"segment {idx}")
+                       label=f"segment {idx}", expect_output=out)
             return out
         except ffmpeg.FFmpegError as e:
             log.warning("Scene %d: unusable video %s (%s) — falling back to a generated background",
@@ -126,7 +128,7 @@ def prepare_segment(item: MediaItem, seconds: float, idx: int, settings: Setting
                 vf = (f"scale={2 * W}:{2 * H}:force_original_aspect_ratio=increase,crop={2 * W}:{2 * H},"
                       f"zoompan=z='{zoom}':x='{x}':y='{y}':d={frames}:s={W}x{H}:fps={F},setsar=1{grade}")
                 ffmpeg.run(["-i", str(item.path), "-vf", vf, *enc, "-frames:v", str(frames), str(out)],
-                           label=f"segment {idx} (ken burns)")
+                           label=f"segment {idx} (ken burns)", expect_output=out)
             else:
                 ffmpeg.run(["-loop", "1", "-framerate", str(F), "-i", str(item.path), "-vf", f"{cover}{grade}",
                             *enc, "-frames:v", str(frames), str(out)], label=f"segment {idx} (still)")
@@ -258,7 +260,7 @@ def compose(settings: Settings, segments: list[Path], lengths: list[float], voic
         inputs += ["-f", "concat", "-safe", "0", "-i", str(playlist.resolve())]
         f.append(f"[{idx}:v]format=rgba[ec]")
         overlay("ec",
-                f"x={x}:y={y}:enable='gte(t,{e_start:.3f}):lte(t,{e_start + e_dur:.3f})':format=auto",
+                f"x={x}:y={y}:enable='gte(t,{e_start:.3f})*lte(t,{e_start + e_dur:.3f})':format=auto",
                 "vec")
         idx += 1
     f.append(f"[{last}]format=yuv420p[vout]")

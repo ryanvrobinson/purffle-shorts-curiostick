@@ -111,9 +111,10 @@ PRESETS: dict[str, Preset] = {p.name: p for p in [
     Preset("lmstudio", "LM Studio (local, free)", "http://localhost:1234/v1", (), "local-model",
            json_mode=False, local=True),
     Preset("custom", "Any OpenAI-compatible URL (LLM_BASE_URL)", "", ("LLM_API_KEY",), ""),
+    Preset("nvidia", "NVIDIA (Nemotron, fast)", "https://integrate.api.nvidia.com/v1", ("NVIDIA_API_KEY",), "nvidia"),
 ]}
 
-AUTO_ORDER = ["openai", "anthropic", "gemini", "groq", "openrouter", "deepseek", "mistral", "together", "xai"]
+AUTO_ORDER = ["openai", "anthropic", "gemini", "groq", "nvidia", "openrouter", "deepseek", "mistral", "together", "xai"]
 
 # Claude models whose requests get server-side refusal fallbacks by default.
 _CLAUDE_FALLBACK_MODELS = re.compile(r"^claude-(opus-5|fable-5)")
@@ -176,6 +177,10 @@ def resolve_provider_name(settings: Settings) -> str:
         return name
     if settings.llm_base_url:
         return "custom"
+    # NVIDIA takes priority when its key is set, regardless of AUTO_ORDER
+    nvidia_key = os.getenv("NVIDIA_API_KEY")
+    if nvidia_key:
+        return "nvidia"
     found = available_providers(settings)
     if found:
         return found[0]
