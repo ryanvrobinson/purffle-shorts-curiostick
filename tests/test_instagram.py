@@ -281,6 +281,18 @@ def test_ambiguous_publish_is_not_retried(configs, video):
     assert state["status"] == "publish_unknown"
 
 
+def test_meta_rate_limit_is_reported_without_automatic_publish_retry(configs, video):
+    session = FakeMetaSession(publish=FakeResponse({"error": {"message": "Rate limit", "code": 4}}, status_code=429))
+    publisher = build_publisher(configs, session, FakeR2Client(video.stat().st_size))
+
+    with pytest.raises(InstagramError, match="HTTP 429, code 4"):
+        publisher.publish(None, Result(ok=True, video=video))
+
+    assert session.publish_calls == 1
+    state = json.loads(video.with_suffix(".mp4.instagram.json").read_text(encoding="utf-8"))
+    assert state["status"] == "ready"
+
+
 def test_invalid_video_is_rejected_before_upload_or_api_calls(configs, video, monkeypatch):
     monkeypatch.setattr(
         "purffle_shorts.ffmpeg.probe",

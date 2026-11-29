@@ -156,8 +156,11 @@ class R2Uploader:
         if self._client is None:
             if self.config.missing_variables():
                 raise InstagramError("R2 is not configured; missing " + ", ".join(self.config.missing_variables()))
-            import boto3
-            from botocore.config import Config
+            try:
+                import boto3
+                from botocore.config import Config
+            except ImportError as exc:
+                raise InstagramError("Cloudflare R2 support requires boto3; install the project dependencies.") from exc
 
             self._client = boto3.client(
                 "s3",
@@ -170,7 +173,10 @@ class R2Uploader:
         return self._client
 
     def verify_bucket(self) -> None:
-        from botocore.exceptions import BotoCoreError, ClientError
+        try:
+            from botocore.exceptions import BotoCoreError, ClientError
+        except ImportError as exc:
+            raise InstagramError("Cloudflare R2 support requires boto3; install the project dependencies.") from exc
 
         try:
             self._s3().head_bucket(Bucket=self.config.bucket)
@@ -179,8 +185,11 @@ class R2Uploader:
             raise InstagramError(f"Cloudflare R2 bucket check failed ({code}).") from exc
 
     def upload_video(self, video: Path, key: str) -> int:
-        from boto3.exceptions import S3UploadFailedError
-        from botocore.exceptions import BotoCoreError, ClientError
+        try:
+            from boto3.exceptions import S3UploadFailedError
+            from botocore.exceptions import BotoCoreError, ClientError
+        except ImportError as exc:
+            raise InstagramError("Cloudflare R2 support requires boto3; install the project dependencies.") from exc
 
         try:
             client = self._s3()
@@ -638,7 +647,7 @@ class InstagramPublisher:
     def _public_url_reachable(self, url: str, expected_size: int) -> None:
         try:
             response = self.session.head(url, timeout=30, allow_redirects=True)
-            if response.status_code == 405:
+            if response.status_code in {403, 405, 501}:
                 response.close()
                 response = self.session.get(
                     url, headers={"Range": "bytes=0-0"}, timeout=30, allow_redirects=True, stream=True
@@ -675,6 +684,12 @@ class InstagramPublisher:
                 raise InstagramError(f"Instagram returned unexpected container status: {status!r}.")
 
     def publish(self, settings: Settings, result: Result) -> PublishResult:
+        try:
+            return self._publish(settings, result)
+        except OSError as exc:
+            raise InstagramError(f"Instagram local video/state operation failed: {exc}") from exc
+
+    def _publish(self, settings: Settings, result: Result) -> PublishResult:
         del settings
         video = result.video
         if video is None:

@@ -161,15 +161,13 @@ Module: `purffle_shorts/instagram.py`
 
 ## 6. Validation and test results
 
-### Local test run (executed in this session)
-Command: `/usr/local/py-utils/bin/pytest -q -p no:cacheprovider`
-Result: **253 passed, 1 failed, 3 skipped** (wall time ~3m20s).
-
-**The single failure — `tests/test_pipeline_online.py::test_hybrid_pipeline_renders_pixabay_clips_and_agnes_images`:**
-- Expected rendered visual sequence `[("pixabay","video"), ("agnes","image"), ("pixabay","video")]`; got all three scenes as pixabay video.
-- Root cause: the Agnes image-generation mock did not return a response containing `Scene context:`, so all three Agnes attempts failed, the pipeline fell back to stock footage for scene 2, and the hybrid test's expectation was not met.
-- This is an online/end-to-end test exercising the full render pipeline; it is **not** a blocker for the offline automation controller (all `tests/test_automation.py` tests pass: lock, tracker, dry run, duplicate prevention, failure recording, overlapping-run prevention).
-- 3 skipped tests: `test_quality_gate_rejection`, `test_upload_limit_enforcement`, `test_instagram_publishing` — all skipped because they require full pipeline setup, YouTube credentials, or Instagram credentials respectively.
+### Local test run (current Instagram integration)
+- Targeted command: `python -m pytest -q -p no:cacheprovider tests/test_instagram.py tests/test_automation.py`
+- Result: **26 passed, 3 skipped**. The new Instagram tests use mocked Meta and R2 clients; no live publishing request was made.
+- Full command: `python -m pytest -q -p no:cacheprovider`
+- Result: **479 passed, 25 failed, 3 skipped**. Failures are outside the Instagram tests, primarily existing caption/render geometry assertions (`x1 must be greater than or equal to x0`), an Agnes model expectation that conflicts with the uncommitted `config.py` default (`gpt-image-1` vs `agnes-image-2.5-flash`), and a scheduled-workflow fixture. These were not changed as part of the Instagram work.
+- Lint: `python -m ruff check .` — **passed**.
+- The pre-existing `data/history.db` working-tree change had the same SHA-256 before and after tests and was not staged.
 
 ### CI validation (runs in GitHub Actions; not re-run locally here)
 - `ci.yml`: `ruff check .`, `node --check purffle_shorts/web/app.js`, `pytest -q` across Python 3.10–3.13; docker build + smoke test; package build + `twine check --strict`.
@@ -184,13 +182,13 @@ Result: **253 passed, 1 failed, 3 skipped** (wall time ~3m20s).
 
 | Item | Status | Detail |
 |---|---|---|
-| Instagram Reels publishing | **Unimplemented** | `publish_reel` is a stub returning `False`; requires video hosting at a public URL. Daily runs skip Instagram by default. |
+| Instagram Reels publishing | **Implemented; runtime unverified** | Mocked workflow tests pass. Local credentials lack the app ID/secret and R2 settings; the local token did not resolve a linked Page/account or grant the required Page permissions. Render runtime access was unavailable. |
 | YouTube upload in daily automation | **Disabled by default** | `UPLOAD=false` and `skip_upload=True`; a human must run `purffle-shorts upload` after review and type `PUBLISH`. |
 | YouTube OAuth in unattended runs | **Manual once** | `credentials.json` + `token.json` required; interactive browser flow. Not suited to fully headless daily upload without a pre-existing token. |
 | Agnes hybrid path | **Unverified** | The online hybrid pipeline test failed (Agnes mock mismatch → fallback to stock). The `suitability` visual choice used by the daily workflow is exercised but not independently validated in this session. |
 | Research verification | **Off by default** | `RESEARCH_VERIFY=false`; enabled in the daily workflow env but claim truth is not judged — only that references/verification status are recorded. |
 | Scheduling slots | **Configured, unused** | `PUBLISH_TIMES` is empty in `.env.example`; scheduling works only if populated. |
-| Working tree not committed | **Pending** | 9 modified + 2 untracked files (per `git status`) have not been committed; per project memory these must be committed before scheduled automation is considered complete. |
+| Page Publishing Authorization | **Not programmatically verifiable** | Meta does not expose a read-only API check for PPA; complete it in Meta Business Suite if required. |
 
 ---
 
