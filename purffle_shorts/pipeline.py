@@ -176,7 +176,7 @@ class Studio:
         last: Exception | None = None
         for eng in dict.fromkeys(engines):
             try:
-                cfg = s if eng == s.tts_engine else replace(s, tts_engine=eng, tts_voice="", tts_voice_b="")
+                cfg = s if eng == s.tts_engine else replace(s, tts_engine=eng, tts_voice=s.tts_voice, tts_rate=s.tts_rate, tts_voice_b=s.tts_voice_b)
                 if lines:
                     speech = tts.synthesize_lines(lines, work / "voice", cfg)
                 else:

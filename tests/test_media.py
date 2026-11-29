@@ -247,10 +247,95 @@ def test_agnes_image_posts_bearer_key_and_writes_base64(monkeypatch, tmp_path):
 
     assert result == dest
     assert dest.read_bytes() == payload
-    assert session.call["url"] == "https://apihub.agnes-ai.com/v1/images/generations"
+    assert session.call["url"] == M.AGNES_IMAGE_ENDPOINT
     assert session.call["headers"]["Authorization"] == "Bearer test-key"
     assert session.call["json"]["model"] == "agnes-image-2.5-flash"
-    assert session.call["json"]["size"] == "1024x1536"
+    assert session.call["json"]["size"] == "1K"
+    assert session.call["json"]["ratio"] == "9:16"
+    assert session.call["json"]["return_base64"] is True
+    assert set(session.call["json"]) == {"model", "prompt", "size", "ratio", "return_base64"}
+    assert Settings().agnes_image_model == M.AGNES_DEFAULT_MODEL
+
+
+def test_agnes_reference_image_uses_validated_data_uri_payload(monkeypatch, tmp_path):
+    import base64
+
+    reference = tmp_path / "reference.png"
+    reference_payload = _png_bytes()
+    reference.write_bytes(reference_payload)
+
+    class PostResponse:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {"data": [{"b64_json": base64.b64encode(_png_bytes()).decode()}]}
+
+    class PostSession:
+        def __init__(self):
+            self.call = None
+
+        def post(self, url, json=None, headers=None, timeout=None):
+            self.call = {"url": url, "json": json}
+            return PostResponse()
+
+    session = PostSession()
+    monkeypatch.setattr(M, "http", lambda: session)
+    M.agnes_image("keep the same deep-sea subject", tmp_path / "scene.png", "test-key",
+                  reference_images=[reference])
+
+    payload = session.call["json"]
+    reference_data = payload["extra_body"]["image"]
+    assert len(reference_data) == 1
+    assert reference_data[0] == "data:image/png;base64," + base64.b64encode(reference_payload).decode()
+    assert payload["extra_body"]["response_format"] == "b64_json"
+    assert "return_base64" not in payload
+    assert payload["ratio"] == "9:16"
+
+
+def test_agnes_invalid_reference_is_rejected_before_request(monkeypatch, tmp_path):
+    reference = tmp_path / "empty.png"
+    reference.write_bytes(b"")
+    session = type("Session", (), {"post": lambda *args, **kwargs: pytest.fail("invalid reference reached API")})()
+    monkeypatch.setattr(M, "http", lambda: session)
+
+    with pytest.raises(RuntimeError, match="too small"):
+        M.agnes_image("subject", tmp_path / "scene.png", "test-key", reference_images=[reference])
+
+
+def test_agnes_quota_error_is_not_retried(tmp_path, monkeypatch):
+    calls = []
+
+    class RateLimitResponse:
+        status_code = 429
+        text = "quota exhausted"
+
+    class RateLimitSession:
+        def post(self, *args, **kwargs):
+            calls.append((args, kwargs))
+            return RateLimitResponse()
+
+    monkeypatch.setattr(M, "http", lambda: RateLimitSession())
+    with pytest.raises(M.PermanentError, match="HTTP 429.*quota exhausted"):
+        M.agnes_image("subject", tmp_path / "scene.png", "test-key")
+    assert len(calls) == 1
+
+
+def test_agnes_quality_retry_stops_on_permanent_quota_error(tmp_path, monkeypatch):
+    calls = []
+
+    def rate_limited(*args, **kwargs):
+        calls.append(True)
+        raise M.PermanentError("HTTP 429 quota exhausted")
+
+    monkeypatch.setattr(M, "agnes_image", rate_limited)
+    failures = []
+    result = M.agnes_image_with_qa(
+        "subject", tmp_path / "scene.png", "test-key", max_retries=5, failure_reasons=failures,
+    )
+    assert result is None
+    assert calls == [True]
+    assert failures == ["HTTP 429 quota exhausted"]
 
 
 def test_generated_image_validation_rejects_non_images(tmp_path):
@@ -289,6 +374,7 @@ def test_agnes_is_selected_as_a_generated_visual(monkeypatch, tmp_path):
 
     assert item.source == "agnes"
     assert item.kind == "image"
+    assert (item.width, item.height) == (512, 768)
     assert item.path.exists()
     assert calls and calls[0][1] == "test-key"
 
@@ -449,14 +535,51 @@ def test_build_agnes_prompt_includes_topic_subject():
 
 
 def test_build_agnes_prompt_visual_description_takes_precedence_over_topic():
-    """An explicit per-scene visual_description overrides the topic as subject."""
+    """The visual description names the subject while the video topic grounds its setting."""
     prompt = M.build_agnes_prompt(
         narration="Some narration text.",
         visual_description="close-up of glowing mineral crystals",
         topic="Hoodoo formations at Bryce Canyon",
     )
-    assert "close-up of glowing mineral crystals" in prompt
-    assert "Hoodoo formations at Bryce Canyon" not in prompt.split("Scene narrative")[0]
+    assert "Scene subject: close-up of glowing mineral crystals" in prompt
+    assert "Environment and geographical context: Hoodoo formations at Bryce Canyon" in prompt
+
+
+def test_build_agnes_prompt_extracts_each_scene_and_keeps_video_style():
+    style = M.build_agnes_style_spec("CurioStick neutral earth tones")
+    first = M.build_agnes_prompt(
+        narration="A glass sponge filters water above the seafloor.",
+        visual_description="a pale glass sponge anchored to a deep-sea rock",
+        topic="North Pacific seafloor",
+        scene_index=0,
+        style_spec=style,
+    )
+    second = M.build_agnes_prompt(
+        narration="A transparent fish swims through the darkness.",
+        visual_description="a transparent deep-sea fish swimming",
+        topic="North Pacific seafloor",
+        scene_index=2,
+        style_spec=style,
+    )
+    assert "Scene subject: a pale glass sponge anchored to a deep-sea rock" in first
+    assert "Environment and geographical context: North Pacific seafloor" in first
+    assert "Action or state: A glass sponge filters water above the seafloor." in first
+    assert all(part in first for part in (
+        "Appearance and physical details:", "Foreground:", "Middle ground:", "Background:",
+        "Camera position and shot type:", "50mm lens", "Lighting:", "Materials and surface textures:",
+        style, "Documentary-grade photorealism", "vertical 9:16", "Factual and visual constraints:",
+    ))
+    assert style in second
+    assert "85mm lens" in second
+    assert first != second
+    assert M.build_agnes_prompt("same narration", "same subject", scene_index=6) != (
+        M.build_agnes_prompt("same narration", "same subject", scene_index=0)
+    )
+
+
+def test_build_agnes_prompt_rejects_missing_scene_subject():
+    with pytest.raises(ValueError, match="subject-specific"):
+        M.build_agnes_prompt("")
 
 
 # ------------------------------------------------------------------ Image QC tests
@@ -565,7 +688,7 @@ def test_agnes_image_with_qa_retries_on_qc_failure(tmp_path, monkeypatch):
     attempts = []
 
     def fake_agnes(prompt, dest, key, model, orientation, **kwargs):
-        attempts.append(len(attempts))
+        attempts.append(prompt)
         import os
         if len(attempts) == 1:
             # First attempt: blank solid color (fails QC)
@@ -587,6 +710,8 @@ def test_agnes_image_with_qa_retries_on_qc_failure(tmp_path, monkeypatch):
     path, qr = result
     assert qr.passed is True
     assert len(attempts) == 2  # first failed QC, second passed
+    assert attempts[0] != attempts[1]
+    assert "refined attempt 1" in attempts[1]
 
 
 def test_agnes_image_with_qa_fails_after_all_retries(tmp_path, monkeypatch):
@@ -709,6 +834,49 @@ def test_ai_failure_for_one_scene_does_not_abort_others(monkeypatch, tmp_path):
     # Scene 1's transient AI failure was handled safely (stock fallback, logged+reported).
     assert visual.reports[1]["chosen"]["source"] == "pixabay"
     assert visual.reports[3]["chosen"]["source"] == "agnes"
+
+
+def test_agnes_only_generates_every_scene_and_records_actual_source(monkeypatch, tmp_path):
+    monkeypatch.setattr(M, "agnes_image", _fake_agnes_image)
+    visual = M.Visuals(Settings(
+        visual_sources=["pixabay", "agnes"],
+        agnes_api_key="fake-agnes-key",
+        visual_choice="agnes-only",
+    ))
+    monkeypatch.setattr(visual, "_search", lambda *args: pytest.fail("Agnes-only must not search stock"))
+
+    items = visual.for_scenes([
+        ("deep sea sponge", "glass sponge on seafloor", 3.0, "A sponge filters water."),
+        ("deep sea fish", "transparent fish swimming", 3.0, "A fish swims in darkness."),
+    ], "North Pacific", tmp_path)
+
+    assert [item.source for item in items] == ["agnes", "agnes"]
+    assert [visual.reports[i]["chosen"]["source"] for i in range(2)] == ["agnes", "agnes"]
+    assert all(visual.reports[i]["chosen"]["kind"] == "image" for i in range(2))
+
+
+def test_agnes_only_failure_stops_without_stock_or_gradient_fallback(monkeypatch, tmp_path):
+    def fail_generation(*args, **kwargs):
+        raise RuntimeError("HTTP 429 quota exceeded")
+
+    monkeypatch.setattr(M, "agnes_image_with_qa", fail_generation)
+    visual = M.Visuals(Settings(
+        visual_sources=["agnes", "pixabay"],
+        agnes_api_key="fake-agnes-key",
+        pixabay_api_key="fake-pixabay-key",
+        visual_choice="agnes-only",
+    ))
+    monkeypatch.setattr(visual, "_search", lambda *args: pytest.fail("Agnes-only must not search stock"))
+
+    with pytest.raises(M.AgnesUnavailableError, match="scene 1.*HTTP 429 quota exceeded"):
+        visual.for_scenes([
+            ("deep sea sponge", "glass sponge on seafloor", 3.0, "A sponge filters water."),
+            ("deep sea fish", "transparent fish swimming", 3.0, "A fish swims in darkness."),
+        ], "North Pacific", tmp_path)
+
+    assert visual.reports[0]["chosen"] is None
+    assert "HTTP 429 quota exceeded" in visual.reports[0]["reason"]
+    assert 1 not in visual.reports
 
 
 def test_all_slot_workflows_request_mixed_visual_sources():

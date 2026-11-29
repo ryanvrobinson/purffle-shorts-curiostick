@@ -36,22 +36,30 @@ VISUAL_CHOICE_STOCK_FIRST = "stock-first"   # current default behaviour
 VISUAL_CHOICE_AI_FIRST = "ai-first"         # try AI images before stock
 VISUAL_CHOICE_SUITABILITY = "suitability"   # filmable -> stock, concept -> AI
 VISUAL_CHOICE_AGNES_ONLY = "agnes-only"     # Agnes for every scene; error if unavailable
+VISUAL_CHOICE_HYBRID = "hybrid"            # 50/50 alternate between stock and AI
+
 
 VALID_VISUAL_CHOICES = {
     VISUAL_CHOICE_STOCK_FIRST,
     VISUAL_CHOICE_AI_FIRST,
     VISUAL_CHOICE_SUITABILITY,
     VISUAL_CHOICE_AGNES_ONLY,
+    VISUAL_CHOICE_HYBRID,
 }
 
 # ------------------------------------------------------------------------------------------ Agnes image quality
-# Agnes API genuinely supports: model, prompt, size, n. Size options:
-#   portrait  -> 1024x1536   landscape -> 1536x1024   default -> 1024x1024
-# No negative_prompt, seed, guidance_scale or reference_image parameters are
-# confirmed, so they are deliberately NOT sent.
+# Agnes Image 2.5 Flash supports tier-based sizes with an explicit aspect ratio.
+# Use the lowest tier by default; the provider documents 1K 9:16 as 736x1312.
 AGNES_DEFAULT_MODEL = "agnes-image-2.5-flash"
-AGNES_PORTRAIT_SIZE = "1024x1536"   # 9:16-friendly (2:3 aspect)
+AGNES_IMAGE_ENDPOINT = "https://apihub.agnes-ai.com/v1/images/generations"
+AGNES_DEFAULT_SIZE = "1K"
 AGNES_MAX_RETRIES = 2               # max additional retries after first failure
+
+AGNES_VIDEO_STYLE = (
+    "photorealistic documentary photography, cinematic but natural lighting, "
+    "natural color treatment, physically realistic materials and textures, "
+    "authentic environmental atmosphere, restrained film grain, consistent photographic quality"
+)
 
 # Quality-control thresholds (pure-PIL heuristics, no vision model required).
 BLANK_VARIANCE_THRESHOLD = 8.0      # grayscale range below this = blank/near-blank
@@ -82,65 +90,84 @@ AGNES_STYLE_MODIFIERS = {
 }
 
 
+def build_agnes_style_spec(visual_style: str = "") -> str:
+    """Freeze a shared photographic treatment for every generated scene in one video."""
+    custom_style = visual_style.strip()
+    if custom_style:
+        return f"{AGNES_VIDEO_STYLE}; additional direction: {custom_style}"
+    return AGNES_VIDEO_STYLE
+
+
 def build_agnes_prompt(
     narration: str,
     visual_description: str = "",
     scene_index: int = 0,
     topic: str = "",
     style_hint: str = "documentary",
+    style_spec: str = "",
 ) -> str:
-    """Build a detailed, scene-aware prompt for Agnes image generation.
+    """Build a grounded, subject-specific prompt with a stable per-video visual style."""
+    subject = (visual_description or topic or narration).strip()
+    if not subject:
+        raise ValueError("Agnes scene prompt requires a subject-specific visual description, topic, or narration")
 
-    The prompt specifies subject, environment, action, camera, lighting,
-    textures, depth, composition and art direction — never just raw narration.
-    """
-    # Subject/environment: prefer the explicit visual description, then the topic
-    # (actual subject/location/geological feature), then fall back to narration.
-    # Include narration context so the image matches the scene's story.
-    if visual_description:
-        subject = visual_description.strip()
-    elif topic:
-        subject = f"{topic}: {narration[:200]}".strip()
-    else:
-        subject = narration[:300].strip()
-    narration_context = f" Scene context: {narration[:200]}." if narration and narration != subject else ""
+    style = style_spec.strip() or build_agnes_style_spec()
+    if style_hint and style_hint in AGNES_STYLE_MODIFIERS:
+        style = f"{style}; {AGNES_STYLE_MODIFIERS[style_hint]}"
 
-    # Cinematic base style for visual identity coherence.
-    style = AGNES_STYLE_MODIFIERS.get(
-        style_hint, AGNES_STYLE_MODIFIERS["documentary"]
-    )
-
-    # Camera perspective rotates by scene index to avoid repetitive angles.
     camera_by_index = [
-        "eye-level medium shot, balanced composition",
-        "low-angle wide shot, dramatic foreground, leading lines",
-        "close-up detail shot, shallow depth of field, sharp focus on subject",
-        "high-angle establishing shot, expansive environment, atmospheric perspective",
-        "over-the-shoulder medium shot, intimate framing, natural eye contact",
-        "dutch angle dynamic shot, tension and movement, cinematic composition",
+        ("eye-level medium shot", "50mm lens, moderate depth of field, subject and setting both readable"),
+        ("low-angle wide shot", "28mm lens, deep depth of field, foreground leading lines"),
+        ("close-up detail shot", "85mm lens, shallow depth of field, sharp focus on the defining detail"),
+        ("high-angle establishing shot", "35mm lens, deep depth of field, layered atmospheric distance"),
+        ("over-the-shoulder medium shot", "50mm lens, moderate depth of field, intimate documentary framing"),
+        ("dutch-angle dynamic shot", "35mm lens, moderate depth of field, controlled motion and clear subject"),
     ]
-    camera = camera_by_index[scene_index % len(camera_by_index)]
-
-    # Lighting varies by scene for visual distinctness.
     lighting_by_index = [
-        "soft golden hour lighting, warm rim light, gentle shadows",
-        "cool blue hour lighting, high contrast, deep shadows, moody atmosphere",
-        "bright natural daylight, even illumination, clear visibility",
-        "dramatic spotlighting, volumetric god rays, cinematic contrast",
-        "diffused overcast lighting, soft shadows, neutral tones",
-        "moody twilight lighting, subtle color grading, atmospheric haze",
+        "soft golden hour lighting from the side, moderate intensity, gentle warm rim light",
+        "cool blue hour lighting, subdued intensity, deep but detailed shadows",
+        "bright natural daylight, even intensity, clear visibility and neutral atmosphere",
+        "dramatic spotlighting, moderate-high intensity, restrained volumetric haze",
+        "diffused overcast lighting, soft intensity, neutral atmospheric contrast",
+        "moody twilight lighting, low intensity with readable subject detail and subtle haze",
     ]
-    lighting = lighting_by_index[scene_index % len(lighting_by_index)]
+    composition_by_index = [
+        "place the subject on the left third with clear environmental space to the right",
+        "place the subject on the right third against a simple, readable setting",
+        "center the subject for an intimate detail frame with the environment softly receding",
+        "place the subject in the lower half beneath a strong environmental backdrop",
+        "place the subject in the upper-middle with a textured foreground anchor",
+        "use a diagonal foreground-to-background arrangement that leads toward the subject",
+    ]
+    camera, lens = camera_by_index[scene_index % len(camera_by_index)]
+    action = narration.strip() or "Show the subject in a clear, plausible state."
+    environment = topic.strip() or "Use only the location and setting details stated in the scene description."
+    scene_details = visual_description.strip() or subject
+    context = f" Scene context: {narration.strip()}" if narration.strip() else ""
 
-    prompt = (
-        f"{subject}{narration_context}. {style}. {camera}. {lighting}. "
-        f"Realistic textures and fine surface details, "
-        f"clear depth with distinct foreground, midground and background elements, "
-        f"vertical 9:16 portrait composition optimized for mobile documentary Shorts, "
-        f"professional documentary art direction, cinematic still frame. "
-        f"No text, no letters, no watermark, no UI elements, no signatures."
+    return (
+        f"Scene subject: {subject}. "
+        f"Appearance and physical details: depict the identifying features and realistic anatomy or structure "
+        f"of {scene_details}; use only details supported by the scene brief. "
+        f"Action or state: {action}. "
+        f"Environment and geographical context: {environment}; do not invent a specific location, era, species, "
+        f"or historical detail not present in the brief.{context} "
+        f"Foreground: a restrained, relevant near-camera detail that frames the subject. "
+        f"Middle ground: the subject performing the stated action, clearly visible and dominant. "
+        f"Background: scene-specific environmental context with believable distance and scale. "
+        f"Scene-specific composition variation {scene_index + 1}: "
+        f"{composition_by_index[scene_index % len(composition_by_index)]}; capture a distinct narrative instant. "
+        f"Camera position and shot type: {camera}; {lens}. "
+        f"Lighting: {lighting_by_index[scene_index % len(lighting_by_index)]}. "
+        f"Materials and surface textures: render physically plausible, fine-grained surface detail appropriate to "
+        f"the described subject and environment; avoid decorative or synthetic-looking surfaces. "
+        f"Visual style continuity: {style}. "
+        f"Documentary-grade photorealism; natural color; credible scale, perspective, anatomy, and physics. "
+        f"Portrait composition for a vertical 9:16 mobile Short: keep the complete primary subject inside the central "
+        f"80 percent of the frame width with safe headroom and footroom for a vertical crop. "
+        f"Factual and visual constraints: show the stated subject and action, do not add unsupported objects or "
+        f"claims, and do not depict narration metaphorically. No text, lettering, watermark, UI, or signature."
     )
-    return prompt
 
 
 def _improve_prompt_for_retry(prompt: str, reason: str, attempt: int) -> str:
@@ -374,48 +401,73 @@ def openai_image(prompt: str, dest: Path, key: str, model: str, orientation: str
     return with_retries(_do, attempts=2, label="OpenAI image")
 
 
-def agnes_image(prompt: str, dest: Path, key: str, model: str = "agnes-image-2.5-flash",
+def agnes_image(prompt: str, dest: Path, key: str, model: str = AGNES_DEFAULT_MODEL,
                 orientation: str = "portrait", *, scene_index: int = 0,
-                narration: str = "", visual_description: str = "") -> Path:
+                narration: str = "", visual_description: str = "", topic: str = "",
+                style_spec: str = "", reference_images: list[Path] | None = None) -> Path:
     """Generate an image through Agnes AI's OpenAI-compatible image endpoint.
 
-    When ``narration`` or ``visual_description`` is provided, the prompt is
-    expanded into a detailed scene-aware cinematic prompt via
+    When scene context is provided, the prompt is expanded into a detailed
+    scene-aware documentary prompt via
     ``build_agnes_prompt``. Otherwise the raw ``prompt`` is used (backward
     compatible).
     """
     # Build a detailed scene-aware prompt when scene context is available.
-    if narration or visual_description:
+    if narration or visual_description or topic:
         effective_prompt = build_agnes_prompt(
             narration=narration,
             visual_description=visual_description,
             scene_index=scene_index,
+            topic=topic,
             style_hint="documentary",
+            style_spec=style_spec,
         )
     else:
         effective_prompt = prompt
 
-    size = {"portrait": AGNES_PORTRAIT_SIZE, "landscape": "1536x1024"}.get(
-        orientation, "1024x1024"
-    )
-    body = {"model": model, "prompt": effective_prompt, "size": size, "n": 1}
+    ratio = {"portrait": "9:16", "landscape": "16:9"}.get(orientation, "1:1")
+    body: dict[str, object] = {
+        "model": model,
+        "prompt": effective_prompt,
+        "size": AGNES_DEFAULT_SIZE,
+        "ratio": ratio,
+    }
+    if reference_images:
+        references = []
+        for path in reference_images:
+            validate_generated_image(path)
+            with Image.open(path) as image:
+                mime_type = Image.MIME.get(image.format or "")
+            if not mime_type:
+                raise RuntimeError(f"unsupported Agnes reference image format: {path.name}")
+            encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+            references.append(f"data:{mime_type};base64,{encoded}")
+        body["extra_body"] = {"image": references, "response_format": "b64_json"}
+    else:
+        body["return_base64"] = True
 
     def _do() -> Path:
         r = http().post(
-            "https://apihub.agnes-ai.com/v1/images/generations",
+            AGNES_IMAGE_ENDPOINT,
             json=body,
             headers={"Authorization": f"Bearer {key}"},
             timeout=240,
         )
+        if r.status_code == 429:
+            body_text = r.text[:300].replace("\n", " ")
+            raise PermanentError(f"Agnes AI image: HTTP 429 — {body_text}")
         raise_for_status(r, "Agnes AI image")
-        data = r.json().get("data") or []
-        if not data:
-            raise RuntimeError("Agnes AI image response contained no data")
+        response_body = r.json()
+        if not isinstance(response_body, dict):
+            raise RuntimeError("Agnes AI image response was not a JSON object")
+        data = response_body.get("data")
+        if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
+            raise RuntimeError("Agnes AI image response must contain exactly one result")
         item = data[0]
         encoded = item.get("b64_json") or item.get("b64")
         if encoded:
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(base64.b64decode(encoded))
+            dest.write_bytes(base64.b64decode(encoded, validate=True))
         elif item.get("url"):
             download(item["url"], dest, timeout=180, max_bytes=30 * 1024 * 1024)
         else:
@@ -425,7 +477,7 @@ def agnes_image(prompt: str, dest: Path, key: str, model: str = "agnes-image-2.5
         validate_generated_image(dest)
         return dest
 
-    return with_retries(_do, attempts=2, label="Agnes AI image")
+    return _do()
 
 
 def agnes_image_with_qa(
@@ -438,6 +490,10 @@ def agnes_image_with_qa(
     scene_index: int = 0,
     narration: str = "",
     visual_description: str = "",
+    topic: str = "",
+    style_spec: str = "",
+    reference_images: list[Path] | None = None,
+    failure_reasons: list[str] | None = None,
     max_retries: int = AGNES_MAX_RETRIES,
 ) -> tuple[Path, ImageQualityResult] | None:
     """Generate an Agnes image with full quality control and controlled regeneration.
@@ -455,8 +511,10 @@ def agnes_image_with_qa(
         narration=narration,
         visual_description=visual_description,
         scene_index=scene_index,
+        topic=topic,
         style_hint="documentary",
-    ) if (narration or visual_description) else prompt
+        style_spec=style_spec,
+    ) if (narration or visual_description or topic) else prompt
 
     current_prompt = effective_prompt
 
@@ -464,11 +522,16 @@ def agnes_image_with_qa(
         try:
             agnes_image(
                 current_prompt, dest, key, model=model, orientation=orientation,
-                scene_index=scene_index, narration=narration,
-                visual_description=visual_description,
+                scene_index=scene_index, reference_images=reference_images,
             )
         except Exception as e:
-            log.warning("Agnes generation attempt %d failed: %s", attempt + 1, redact(e))
+            message = redact(e)
+            log.warning("Agnes generation attempt %d for scene %d failed: %s",
+                        attempt + 1, scene_index + 1, message)
+            if failure_reasons is not None:
+                failure_reasons.append(message)
+            if isinstance(e, PermanentError):
+                return None
             if attempt < max_retries:
                 current_prompt = _improve_prompt_for_retry(
                     current_prompt, "api_error", attempt
@@ -488,6 +551,8 @@ def agnes_image_with_qa(
 
         # Image failed QC: improve prompt and retry if attempts remain.
         reason = qr.reasons[0] if qr.reasons else "unsuitable"
+        if failure_reasons is not None:
+            failure_reasons.append(f"quality control rejected image: {', '.join(qr.reasons) or reason}")
         log.warning(
             "Agnes image failed QC attempt %d/%d: %s (score %.1f)",
             attempt + 1, max_retries + 1, "; ".join(qr.reasons), qr.score,
@@ -774,11 +839,13 @@ class VisualSelectionError(RuntimeError):
 class Visuals:
     def __init__(self, settings: Settings, used_keys: set[str] | None = None):
         self.s = settings
+        self.agnes_style_spec = build_agnes_style_spec(settings.visual_style)
         self.used = set(used_keys or ())
         self.lock = threading.Lock()
         self._search_cache: dict[tuple[str, str], list[MediaItem]] = {}
         self._search_kinds: dict[tuple[str, str], dict[str, int]] = {}
         self._warned_keys: set[str] = set()
+        self._ai_failures: dict[tuple[int, str], str] = {}
         self.sources = [x for x in settings.visual_sources if x]
         if settings.offline:
             self.sources = ["local"]
@@ -971,11 +1038,12 @@ class Visuals:
         return item
 
     def _ai(self, source: str, prompt: str, dest_dir: Path, idx: int,
-            narration: str = "", visual_description: str = "") -> MediaItem | None:
+            narration: str = "", visual_description: str = "", topic: str = "") -> MediaItem | None:
         s = self.s
         full = f"{prompt}. {s.visual_style}. No text, no letters, no watermark."
         dest = dest_dir / f"scene{idx:02d}_ai.png"
         qa_extra: dict = {}
+        image_width, image_height = s.width, s.height
         try:
             if source in ("openai-images", "ai", "dalle", "gpt-image"):
                 if not s.openai_api_key:
@@ -988,20 +1056,31 @@ class Visuals:
             elif source == "agnes":
                 if not s.agnes_api_key:
                     self._warn_missing_key(source, "AGNES_API_KEY")
+                    self._ai_failures[(idx, source)] = "AGNES_API_KEY is not set"
                     return None
+                failure_reasons: list[str] = []
                 result = agnes_image_with_qa(
                     prompt, dest, s.agnes_api_key,
                     model=s.agnes_image_model, orientation=s.orientation,
                     scene_index=idx, narration=narration,
-                    visual_description=visual_description,
+                    visual_description=visual_description or prompt,
+                    topic=topic, style_spec=self.agnes_style_spec,
+                    failure_reasons=failure_reasons,
                 )
                 if result is None:
-                    # Agnes could not produce a usable image after retries.
+                    self._ai_failures[(idx, source)] = "; ".join(failure_reasons) or (
+                        "Agnes did not return an image that passed quality control"
+                    )
                     log.warning(
-                        "Agnes QC failed for scene %d; no image returned", idx + 1
+                        "Agnes failed for scene %d: %s", idx + 1, self._ai_failures[(idx, source)]
                     )
                     return None
                 dest, qr = result
+                if not qr.passed or qr.dimensions is None:
+                    self._ai_failures[(idx, source)] = "Agnes image failed validation or has no dimensions"
+                    return None
+                image_width, image_height = qr.dimensions
+                self._ai_failures.pop((idx, source), None)
                 # Store QC metadata in the item's extra dict for downstream use.
                 qa_extra = {
                     "quality_score": qr.score,
@@ -1015,6 +1094,7 @@ class Visuals:
                 return None
         except PermanentError as e:
             # A refused key or an exhausted free tier won't recover within this video: stop asking.
+            self._ai_failures[(idx, source)] = redact(e)
             if source in self.sources:
                 self._drop_source(source)
                 hint = (" Anonymous Pollinations use is heavily rate-limited; set POLLINATIONS_API_KEY "
@@ -1024,11 +1104,13 @@ class Visuals:
                             source, redact(e)[:160], hint)
             return None
         except Exception as e:
-            log.warning("AI image (%s) for scene %d failed: %s", source, idx + 1, redact(e))
+            message = redact(e)
+            self._ai_failures[(idx, source)] = message
+            log.warning("AI image (%s) for scene %d failed: %s", source, idx + 1, message)
             return None
         log.info("Scene %d: %s image", idx + 1, source)
         extra = qa_extra if source == "agnes" else {}
-        return MediaItem(source, dest.name, "image", path=dest, width=s.width, height=s.height,
+        return MediaItem(source, dest.name, "image", path=dest, width=image_width, height=image_height,
                          credit=source.title(), license="AI-generated",
                          source_url="", attribution_line=f"{source.title()} AI-generated image",
                          query=prompt, extra=extra)
@@ -1042,7 +1124,10 @@ class Visuals:
                 queries.append(q)
         configured = list(dict.fromkeys(self.sources))
         stock_sources = [x for x in configured if x in STOCK_SOURCES]
-        ai_sources = [x for x in configured if x in AI_SOURCES]
+        ai_sources = sorted(
+            (x for x in configured if x in AI_SOURCES),
+            key=lambda source: (source != "agnes", configured.index(source)),
+        )
         [x for x in configured if x not in STOCK_SOURCES | AI_SOURCES]
         report = {"scene": idx + 1, "query": query, "topic": topic, "attempts": [], "chosen": None, "reason": ""}
 
@@ -1057,6 +1142,25 @@ class Visuals:
             hybrid_prompt = f"{hybrid_prompt}. Scene context: {narration.strip()}"
 
         visual_choice = (self.s.visual_choice or VISUAL_CHOICE_STOCK_FIRST).strip().lower()
+        # Track hybrid source selection for 50/50 alternating
+        _hybrid_choice = None
+        selected_source = None  # 'pixabay' or 'agnes'
+        if visual_choice == VISUAL_CHOICE_HYBRID:
+            # 50/50 alternate: even scenes get stock, odd scenes get AI
+            _hybrid_choice = idx % 2 == 0
+            if _hybrid_choice:
+                selected_source = "pixabay"
+            else:
+                selected_source = "agnes"
+        else:
+            selected_source = None
+        # Record the hybrid source choice in the report
+        if selected_source:
+            report["selected_visual_source"] = selected_source
+        else:
+            report["selected_visual_source"] = None
+        if visual_choice not in VALID_VISUAL_CHOICES:
+            pass
         if visual_choice not in VALID_VISUAL_CHOICES:
             visual_choice = VISUAL_CHOICE_STOCK_FIRST
 
@@ -1074,7 +1178,7 @@ class Visuals:
                     self.reports[idx] = report
                 raise AgnesUnavailableError(msg)
             item = self._ai("agnes", hybrid_prompt, dest_dir, idx,
-                            narration=narration, visual_description=image_prompt)
+                            narration=narration, visual_description=image_prompt, topic=topic)
             if item:
                 report["chosen"] = {"source": item.source, "id": item.id, "kind": item.kind,
                                     "query": hybrid_prompt}
@@ -1086,7 +1190,8 @@ class Visuals:
                 log.info("Scene %d: agnes-only generated image (%r)", idx + 1, hybrid_prompt)
                 return item
             msg = (
-                f"Agnes image generation failed for scene {idx + 1} ({hybrid_prompt}). "
+                f"Agnes image generation failed for scene {idx + 1} ({hybrid_prompt}): "
+                f"{self._ai_failures.get((idx, 'agnes'), 'no usable image was returned')}. "
                 "agnes-only mode does not fall back to stock footage or gradients."
             )
             report["reason"] = msg
@@ -1113,8 +1218,14 @@ class Visuals:
 
         def _record_and_return(item: MediaItem, reason: str, source_name: str, q: str,
                                hybrid: bool = False) -> MediaItem:
+            failures = "; ".join(
+                f"{source}: {self._ai_failures[(idx, source)]}"
+                for source in ai_sources if (idx, source) in self._ai_failures
+            )
             if hybrid:
-                reason = f"hybrid AI image unavailable; {reason}"
+                reason = f"hybrid AI image unavailable: {failures or 'no usable AI image'}; {reason}"
+            elif prefer_ai_first and failures:
+                reason = f"AI image unavailable: {failures}; {reason}"
             report["chosen"] = {"source": item.source, "id": item.id, "kind": item.kind,
                                 "query": q, "width": item.width, "height": item.height,
                                 "duration": item.duration, "attribution": item.attribution_line,
@@ -1143,7 +1254,7 @@ class Visuals:
                 tried.append(source)
                 ai_tried.add(source)
                 item = self._ai(source, hybrid_prompt, dest_dir, idx,
-                                narration=narration, visual_description=image_prompt)
+                                narration=narration, visual_description=image_prompt, topic=topic)
                 if item:
                     if is_hybrid_slot:
                         reason = "hybrid mode: generated an AI image for this scene"
@@ -1151,7 +1262,7 @@ class Visuals:
                     reason = f"AI image selected ({source}) for {report.get('suitability', 'ai-first')} scene"
                     return _record_and_return(item, reason, source, hybrid_prompt, hybrid=is_hybrid_slot)
                 note(source=source, query=hybrid_prompt, result="failed",
-                     reason="AI image generation failed")
+                     reason=self._ai_failures.get((idx, source), "AI image generation failed"))
             log.warning("Scene %d: no AI image generated; falling back to stock footage", idx + 1)
 
         # --- Stock-first path (filmable scenes, stock-first mode) ---
@@ -1205,17 +1316,25 @@ class Visuals:
                     continue
                 tried.append(source)
                 item = self._ai(source, image_prompt or query, dest_dir, idx,
-                                narration=narration, visual_description=image_prompt)
+                                narration=narration, visual_description=image_prompt, topic=topic)
                 if item:
                     return _record_and_return(
                         item,
                         f"{stock_reason}; generated an AI image instead",
                         source, image_prompt or query, hybrid=is_hybrid_slot)
                 note(source=source, query=image_prompt or query, result="failed",
-                     reason="AI image failed")
+                     reason=self._ai_failures.get((idx, source), "AI image failed"))
 
         # --- Nothing usable: animated gradient placeholder (never an unrelated image) ---
-        report["reason"] = f"{'no AI image was available' if prefer_ai_first else 'no usable stock or AI visual'}; animated gradient placeholder"
+        ai_failures = "; ".join(
+            f"{source}: {self._ai_failures[(idx, source)]}"
+            for source in ai_sources if (idx, source) in self._ai_failures
+        )
+        report["reason"] = (
+            f"AI image generation failed ({ai_failures}); animated gradient placeholder"
+            if ai_failures else
+            f"{'no AI image was available' if prefer_ai_first else 'no usable stock or AI visual'}; animated gradient placeholder"
+        )
         log.warning(
             "Scene %d: no real visual for %r after trying %s — using an animated gradient. "
             "Add a free Pexels/Pixabay key, an image provider, or clips in MEDIA_DIR.",
@@ -1232,6 +1351,14 @@ class Visuals:
         scene falls back to stock. All other scenes keep the existing stock-first behaviour.
         """
         dest_dir.mkdir(parents=True, exist_ok=True)
+        if (self.s.visual_choice or "").strip().lower() == VISUAL_CHOICE_AGNES_ONLY:
+            out = []
+            for i, job in enumerate(jobs):
+                q, p, need = job[:3]
+                narration = str(job[3]) if len(job) > 3 else ""
+                out.append(self.for_scene(i, q, p, topic, need, dest_dir, narration=narration))
+            return out
+
         stock = any(s in STOCK_SOURCES for s in self.sources)
         hybrid = self.s.visual_mode == "hybrid"
         if hybrid and not any(s in AI_SOURCES for s in self.sources):

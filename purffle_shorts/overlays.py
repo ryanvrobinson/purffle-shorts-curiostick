@@ -214,19 +214,19 @@ class CaptionDesign:
     line_gap: float = 0.10                 # extra space between lines, as a fraction of the font size
     letter_spacing: float = 0.01           # tracking, as a fraction of the font size
     align: str = "center"                  # center|left|right
-    max_lines: int = 3                     # balanced wrapping never needs more than three
+    max_lines: int = 2                     # maximum two readable lines per caption
     safe_margin: float = 0.08              # minimum distance from the left/right frame edges
     box_pad: float = 0.45                  # inner padding of the boxed style, per font size
     box_radius: float = 0.35               # corner radius of the boxed style, per font size
     shadow_offset: float = 0.05            # drop shadow offset, per font size
     stroke_scale: float = 1.0              # multiplies the style's stroke ratio
     # colour
-    ink: str = "#FFF7E8"                   # warm white for ordinary words
-    signal: str = "#FF7A18"                # controlled signal orange for emphasised words
-    emphasis: str = ""                     # blank = the style's active colour (the signal orange)
+    ink: str = "#FFFFFF"          # CurioStick white for ordinary words
+    signal: str = "#E8FF00"                # CurioStick bright yellow for emphasised words
+    emphasis: str = "#E8FF00"               # CurioStick bright yellow for emphasised words
     emphasis_brightness: float = 1.12      # brightness lift applied to emphasised words
     scrim: str = "#0B0B0F"                 # charcoal backing colour
-    scrim_alpha: int = 96                  # backing opacity (kept low: no heavy boxes)
+    scrim_alpha: int = 120                 # backing opacity (moderate: readable over footage)
     scrim_pad: float = 0.18                # backing padding around the text, per font size
     contrast: str = "auto"                 # auto|never|safe — draw the backing only when it helps
     # emphasis and motion
@@ -311,10 +311,10 @@ class CapStyle:
 
 
 CAPTION_STYLES = {
-    "kinetic": CapStyle(fill="#FFF7E8", active="#FF7A18", stroke="#080808", stroke_ratio=0.09,
+    "kinetic": CapStyle(fill="#FFFFFF", active="#E8FF00", stroke="#080808", stroke_ratio=0.09,
                         active_scale=1.14, pop=True),
-    "bold": CapStyle(fill="#FFF7E8", active="#FF7A18", stroke="#080808", stroke_ratio=0.10),
-    "boxed": CapStyle(active="#FFFFFF", box="#7C3AED", active_scale=1.0, stroke_ratio=0.07),
+    "bold": CapStyle(fill="#FFFFFF", active="#E8FF00", stroke="#080808", stroke_ratio=0.10),
+    "boxed": CapStyle(active="#FFFFFF", box=None, active_scale=1.0, stroke_ratio=0.07),
     "neon": CapStyle(active="#39FF14", glow="#00E5FF", stroke="#001018", stroke_ratio=0.05, shadow=False),
     "clean": CapStyle(active="#FFFFFF", active_scale=1.06, stroke_ratio=0.0, font="sans"),
     "karaoke": CapStyle(active="#FFE11A", spoken="#FFE11A", active_scale=1.06),
@@ -798,7 +798,7 @@ def hook_png(settings: Settings, font_path: Path | None, text: str, dest: Path,
 
 def cta_png(settings: Settings, font_path: Path | None, text: str, dest: Path,
             y_ratio: float = 0.30) -> tuple[Path, int]:
-    img = _text_box(settings, font_path, text, size_ratio=0.062, fill="#FFFFFF", box="#FF0033", box_alpha=235,
+    img = _text_box(settings, font_path, text, size_ratio=0.062, fill="#FFFFFF", box="#E8FF00", box_alpha=235,
                     max_lines=2)
     img.save(dest)
     return dest, int(settings.height * y_ratio)
@@ -1092,6 +1092,8 @@ def _compact(n: int) -> str:
 
 
 def _wrap(text: str, font: ImageFont.FreeTypeFont, width: int, by_char: bool = False) -> list[str]:
+    # Always ensure word boundaries are preserved - never render words merged without spaces
+    tokens = list(text) if by_char else [t for t in text.split(" ") if t]
     tokens = list(text) if by_char else text.split()
     sep = "" if by_char else " "
     lines, cur = [], ""
@@ -1224,64 +1226,76 @@ def _end_card_frame(
     glow: bool,
     bell: bool,
 ) -> Path:
-    """One end-card state: the subscribe button at ``scale`` with ``alpha``, an
-    optional restrained glow and an optional bell. Full frame so it composites
-    cleanly over the footage."""
+    """One end-card state: a retro pixel-art subscribe end card, full frame so it
+    composites cleanly over the footage. Uses pixel-esthetic typography, a
+    thinking stickman mascot, and small animated particle stars."""
     W, H = settings.width, settings.height
-    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-
-    bw = int(W * 0.70 * scale)
-    bh = int(H * 0.14 * scale)
-    bh = max(bh, 40)
-    bx = (W - bw) // 2
-    by = int(H * 0.58) - bh // 2
-    radius = max(8, int(bh * 0.5))
-
-    if glow:
-        glow_pad = int(bh * 0.6)
-        gx = bx - glow_pad
-        gy = by - glow_pad
-        gw = bw + 2 * glow_pad
-        gh = bh + 2 * glow_pad
-        glow_img = Image.new("RGBA", (gw, gh), (0, 0, 0, 0))
-        gd = ImageDraw.Draw(glow_img)
-        gd.rounded_rectangle((0, 0, gw - 1, gh - 1), radius=radius + glow_pad,
-                             fill=(255, 122, 24, 34))
-        glow_img = glow_img.filter(ImageFilter.GaussianBlur(radius=max(4, int(bh * 0.25))))
-        img.alpha_composite(glow_img, (gx, gy))
-
-    # button body
-    body = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
-    bd = ImageDraw.Draw(body)
-    bd.rounded_rectangle((0, 0, bw - 1, bh - 1), radius=radius,
-                         fill=(11, 11, 15, alpha),
-                         outline=(255, 255, 255, max(40, int(90 * alpha / 255))), width=max(2, int(bh * 0.03)))
-    # inner restrained moving outline (a thinner accent stroke inside the button)
-    bd.rounded_rectangle((3, 3, bw - 4, bh - 4), radius=max(2, radius - 3),
-                         outline=(255, 122, 24, max(60, int(140 * alpha / 255))),
-                         width=max(1, int(bh * 0.02)))
-
-    # text
-    font = load_font(font_path, max(20, int(bh * 0.55)), weight=800)
-    tw = font.getlength(END_CARD_TEXT)
-    ascent, descent = font.getmetrics()
-    tx = (bw - tw) // 2
-    ty = (bh - (ascent + descent)) // 2 + ascent
-    bd.text((tx, ty), END_CARD_TEXT, font=font, anchor="ls",
-            fill=(255, 255, 255, alpha), stroke_width=max(1, int(bh * 0.015)),
-            stroke_fill=(0, 0, 0, int(120 * alpha / 255)))
-
-    # bell
-    if bell:
-        bell_size = int(bh * 0.55)
-        _draw_bell(bd, bw - int(bh * 0.35), bh // 2, bell_size,
-                   (255, 255, 255, alpha))
-
-    img.alpha_composite(body, (bx, by))
+    
+    # --- dark pixel-art background ---
+    img = Image.new("RGBA", (W, H), (10, 10, 14, 255))  # very dark near-black
+    
+    # --- pixel-art title: CURIOSTICK ---
+    title_font_size = int(min(W, H) * 0.15)
+    title_font = load_font(str(font_path) if font_path else None, title_font_size)
+    title_text = "CURIOSTICK"
+    title_w = int(title_font.getlength(title_text))
+    title_x = (W - title_w) // 2
+    title_y = int(H * 0.15)
+    ascent, descent = title_font.getmetrics()
+    bd = ImageDraw.Draw(img)
+    bd.text((title_x, title_y), title_text, font=title_font, fill=(233, 255, 0, 255))  # CurioStick yellow
+    
+    # --- middle text: CURIOUS FOR MORE / MIND-BLOWING FACTS? ---
+    middle_font_size = int(min(W, H) * 0.08)
+    middle_font = load_font(str(font_path) if font_path else None, middle_font_size)
+    middle_text1 = "CURIOUS FOR MORE"
+    middle_text2 = "MIND-BLOWING FACTS?"
+    m1_w = int(middle_font.getlength(middle_text1))
+    m2_w = int(middle_font.getlength(middle_text2))
+    m1_x = (W - max(m1_w, m2_w)) // 2
+    m2_x = (W - max(m1_w, m2_w)) // 2
+    m1_y = int(H * 0.45)
+    m2_y = int(H * 0.55)
+    bd.text((m1_x, m1_y), middle_text1, font=middle_font, fill=(233, 255, 0, 255))  # CurioStick yellow
+    bd.text((m2_x, m2_y), middle_text2, font=middle_font, fill=(255, 255, 255, 255))  # White
+    
+    # --- bottom text: SUBSCRIBE FOR MORE ---
+    bottom_font_size = int(min(W, H) * 0.07)
+    bottom_font = load_font(str(font_path) if font_path else None, bottom_font_size)
+    bottom_text = "SUBSCRIBE FOR MORE"
+    b_w = int(bottom_font.getlength(bottom_text))
+    b_x = (W - b_w) // 2
+    b_y = int(H * 0.75)
+    bd.text((b_x, b_y), bottom_text, font=bottom_font, fill=(233, 255, 0, 255))  # CurioStick yellow
+    
+    # --- pixel-art stickman mascot ---
+    mascot_x = int(W * 0.85)
+    mascot_y = int(H * 0.50)
+    ms = int(min(W, H) * 0.08)  # mascot size
+    # Head
+    bd.ellipse((mascot_x - ms, mascot_y - ms, mascot_x + ms, mascot_y + ms), fill=(233, 255, 0, 255))
+    # Body
+    bd.rectangle((mascot_x - ms//2, mascot_y, mascot_x + ms//2, mascot_y + ms*1.5), fill=(233, 255, 0, 255))
+    # Arms
+    bd.rectangle((mascot_x - ms//2 - ms, mascot_y + ms//2, mascot_x - ms//2, mascot_y + ms//2 + ms), fill=(233, 255, 0, 255))
+    bd.rectangle((mascot_x + ms//2, mascot_y + ms//2, mascot_x + ms//2 + ms, mascot_y + ms//2 + ms), fill=(233, 255, 0, 255))
+    # Legs
+    bd.rectangle((mascot_x - ms//4, mascot_y + ms*1.5, mascot_x - ms//4 - ms, mascot_y + ms*2.5), fill=(233, 255, 0, 255))
+    bd.rectangle((mascot_x + ms//4, mascot_y + ms*1.5, mascot_x + ms//4 + ms, mascot_y + ms*2.5), fill=(233, 255, 0, 255))
+    
+    # --- pixel stars/particles ---
+    import random
+    random.seed(42)  # deterministic star field
+    for _ in range(20):
+        sx = random.randint(0, W)
+        sy = random.randint(0, H)
+        s_size = random.randint(1, 3)
+        s_alpha = random.randint(100, 255)
+        bd.ellipse((sx - s_size, sy - s_size, sx + s_size, sy + s_size), fill=(255, 255, 255, s_alpha))
+    
     dest = work / name
     img.save(dest, compress_level=1)
     return dest
-
 
 def build_end_card(settings: Settings, font_path: Path | None, total: float, work: Path
                    ) -> tuple[Path, int, int, float, float] | None:

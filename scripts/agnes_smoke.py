@@ -21,7 +21,7 @@ if str(ROOT) not in sys.path:
 from purffle_shorts.media import agnes_image, validate_generated_image  # noqa: E402
 from purffle_shorts.utils import redact  # noqa: E402
 
-SIZES = {"portrait": "1024x1536", "landscape": "1536x1024", "square": "1024x1024"}
+RATIOS = {"portrait": "9:16", "landscape": "16:9", "square": "1:1"}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -30,7 +30,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--prompt", default="A single octopus in dark water, editorial lighting",
                         help="image prompt (no text or letters)")
     parser.add_argument("--model", default="", help="override AGNES_IMAGE_MODEL")
-    parser.add_argument("--orientation", choices=sorted(SIZES), default="portrait")
+    parser.add_argument("--orientation", choices=sorted(RATIOS), default="portrait")
     parser.add_argument("--out", default="", help="output PNG path (default: output_videos/agnes-smoke-*.png)")
     args = parser.parse_args(argv)
 
@@ -41,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print("endpoint: https://apihub.agnes-ai.com/v1/images/generations")
     print(f"model: {model}")
-    print(f"size: {SIZES[args.orientation]} (n=1)")
+    print(f"size: 1K, ratio: {RATIOS[args.orientation]} (one result)")
     print(f"prompt: {args.prompt}")
     print(f"key loaded: {'yes' if key else 'no'}")
     print(f"output: {dest}")

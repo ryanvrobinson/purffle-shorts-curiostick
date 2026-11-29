@@ -27,7 +27,7 @@ jobs:
       SLOT: "2"
       # ── LLM — NVIDIA (Nemotron, OpenAI-compatible) ──
       LLM_PROVIDER: "nvidia"
-      NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY}}
+      NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
       NVIDIA_MODEL: "nvidia/nemotron-3.5-super-vl-120b-a12b"
       LLM_TEMPERATURE: "0.6"
 

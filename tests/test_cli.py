@@ -57,6 +57,17 @@ def test_agnes_env_and_cli_visual_order(tmp_path, monkeypatch):
     assert settings.visual_sources == ["agnes", "pixabay"]
 
 
+def test_agnes_only_cli_selection_is_preserved(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    args = build_parser().parse_args([
+        "make", "--visuals", "agnes", "--visual-choice", "agnes-only", "--no-upload",
+    ])
+    settings = build_settings(args)
+    assert settings.visual_sources == ["agnes"]
+    assert settings.visual_choice == "agnes-only"
+    assert settings.upload is False
+
+
 def test_quality_threshold_cli_validation(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     args = build_parser().parse_args(["make", "--quality-threshold", "101"])

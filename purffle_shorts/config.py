@@ -184,7 +184,7 @@ class Settings:
     agnes_image_model: str = "agnes-image-2.5-flash"
     visual_style: str = "cinematic, dramatic lighting, highly detailed, vertical composition"
     prefer_4k: bool = False
-    visual_choice: str = "stock-first"  # stock-first|ai-first|suitability; stock-first preserves current behavior
+    visual_choice: str = "stock-first"  # stock-first|ai-first|suitability|agnes-only
 
     # --- render ---------------------------------------------------------------------------
     resolution: tuple[int, int] = (1080, 1920)
@@ -201,7 +201,7 @@ class Settings:
     watermark: str = ""               # blank = channel name; "none" = off
     end_cta: str = "Follow for more!"
     caption_style: str = "kinetic"    # kinetic|bold|boxed|neon|clean|karaoke|minimal
-    caption_position: str = "center"  # upper|center|lower
+    caption_position: str = "lower"  # upper|center|lower
     caption_exit: str = "auto"        # auto|none|dust|dissolve
     caption_exit_seconds: float = 0.18
     caption_reduced_effects: bool = False
