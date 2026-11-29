@@ -15,6 +15,7 @@ cryptography<49; sys_platform == "darwin" and platform_machine == "x86_64"   # n
 
 # Claude (Anthropic) provider — other LLMs need no extra package
 anthropic>=1.0
+boto3>=1.34
 
 # Optional extras (install only what you use):
 #   faster-whisper   precise word timing for OpenAI/Kokoro/Coqui/system voices, and the `clip` command

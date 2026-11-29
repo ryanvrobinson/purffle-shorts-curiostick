@@ -105,7 +105,7 @@ Secrets referenced by the workflows (must be added in the repo's GitHub Settings
 
 **Not GitHub secrets, but required for publishing (local/manual):**
 - YouTube: `credentials.json` (OAuth desktop client, YouTube Data API v3 enabled) + `token.json` (saved after `purffle-shorts auth`). Required for any upload; daily runs leave upload off by default.
-- Instagram (unimplemented — see section 6): `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET`, `INSTAGRAM_USER_ID`, `INSTAGRAM_ACCESS_TOKEN` as environment variables, not GitHub secrets.
+- Instagram Reels (optional): Meta and Cloudflare R2 credentials are environment variables; configure the names documented in `.env.example` in the runtime environment, not GitHub secrets.
 
 ---
 
@@ -148,12 +148,14 @@ Module: `purffle_shorts/youtube.py`
 - One upload at a time (thread lock; the API client is not thread-safe).
 - Daily automation leaves YouTube upload off (`UPLOAD=false`, `skip_upload=True`); a human must run `upload` after review.
 
-### Instagram Reels (UNIMPLEMENTED / stub)
+### Instagram Reels (implemented; explicit opt-in)
 Module: `purffle_shorts/instagram.py`
-- `publish_reel(settings, result)` is a **placeholder**: it logs "Instagram Reels publishing not fully implemented - requires video hosting", builds a caption from metadata, and **returns `False`**. Internally `_create_media_container` raises `NotImplementedError`.
-- The Meta Graph API requires the video to be hosted at a publicly accessible URL; the file:// approach in the stub will not work. A CDN upload or Meta resumable-upload endpoint must be implemented for production use.
-- Requirements documented in the module (not yet wired): Instagram Professional Account (Business/Creator), Meta App with Instagram Graph API access, long-lived access token with `instagram_graph_user_profile`, `instagram_graph_user_media`, `instagram_content_publish`; env vars `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET`, `INSTAGRAM_USER_ID`, `INSTAGRAM_ACCESS_TOKEN`.
-- In automation, Instagram publishing is skipped by default (`skip_instagram=True`) and only attempted when `--instagram` is passed **and** `is_instagram_configured()` returns true — which it cannot until the four INSTAGRAM_* env vars are set and `publish_reel` is implemented.
+- `instagram doctor` performs read-only Graph API token, expiry, permission, linked professional account/Page, Page-task, R2 bucket, and public URL configuration checks. It does not publish.
+- The integration uses the Facebook Login Graph API (`graph.facebook.com`, v27.0), with `instagram_basic`, `instagram_content_publish`, `pages_read_engagement`, and `pages_show_list`. The expected username defaults to `curiostickfacts`; `INSTAGRAM_USER_ID` is optional and checked if supplied.
+- Publishing validates the local MP4, uploads it to Cloudflare R2, verifies the public HTTPS video URL, creates a `REELS` container with `share_to_feed=false`, polls Meta processing, and publishes only after `FINISHED`. It records the confirmed media ID, permalink when available, and recovery state in a per-video JSON sidecar; uncertain publish outcomes are not retried automatically.
+- Instagram publishing remains disabled by default. `daily --instagram` is explicit opt-in; incomplete configuration and publish failures are surfaced to the command caller. No Facebook Page, Stories, or ordinary feed publishing operation is used.
+- Configure `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET`, and `INSTAGRAM_ACCESS_TOKEN`, plus the existing `R2_ENDPOINT`, `R2_BUCKET`, `R2_ACCESS_KEY`, `R2_SECRET_KEY`, and `R2_PUBLIC_URL` mappings shown in `.env.example`. The token values belong only in the private runtime environment.
+- Meta does not expose a read-only Page Publishing Authorization (PPA) status check; any PPA requirement must still be completed in Meta Business Suite. The doctor verifies account linkage, required Page tasks, granted permissions, and current publishing quota.
 
 ---
 

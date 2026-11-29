@@ -258,6 +258,12 @@ class Settings:
     elevenlabs_api_key: str = ""
     pollinations_api_key: str = ""
     agnes_api_key: str = ""
+    agnes_image_model: str = "gpt-image-1"
+    # --- Cloudflare R2 (for Reels video hosting) ------------------------------------
+    r2_endpoint: str = ""           # e.g. https://account.r2.cloudflarestorage.com
+    r2_bucket: str = ""             # existing bucket name
+    r2_access_key: str = ""         # R2 access key ID
+    r2_secret_key: str = ""         # R2 secret access key
 
     offline: bool = False             # demo mode: no network LLM, generated visuals
 
@@ -433,6 +439,10 @@ class Settings:
             elevenlabs_api_key=_env("ELEVENLABS_API_KEY", "", "XI_API_KEY"),
             pollinations_api_key=_env("POLLINATIONS_API_KEY"),
             agnes_api_key=_env("AGNES_API_KEY"),
+            r2_endpoint=_env("R2_ENDPOINT"),
+            r2_bucket=_env("R2_BUCKET"),
+            r2_access_key=_env("R2_ACCESS_KEY"),
+            r2_secret_key=_env("R2_SECRET_KEY"),
             agnes_image_model=_env("AGNES_IMAGE_MODEL", d.agnes_image_model),
             youtube_api_key=_env("YOUTUBE_API_KEY"),
             notify_webhook=_env("NOTIFY_WEBHOOK"),

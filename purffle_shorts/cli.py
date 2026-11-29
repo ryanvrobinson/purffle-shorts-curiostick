@@ -460,6 +460,20 @@ def cmd_doctor(args, s: Settings) -> int:
     return 0 if ok else 1
 
 
+def cmd_instagram_doctor(args, s: Settings) -> int:
+    from .instagram import check_instagram_readiness
+
+    del s
+    print("Instagram Reels readiness (read-only checks)\n")
+    checks = check_instagram_readiness()
+    for check in checks:
+        status = "READY" if check.ok is True else "BLOCKED" if check.ok is False else "INFO"
+        print(f" {status}  {check.name}: {check.detail}")
+    ready = bool(checks) and all(check.ok is not False for check in checks)
+    print("\nInstagram Reels ready." if ready else "\nInstagram Reels publishing is blocked.")
+    return 0 if ready else 1
+
+
 def cmd_studio(args, s: Settings) -> int:
     from .studio import serve
     serve(s, host=args.host, port=args.port, open_browser=not args.no_browser)
@@ -594,7 +608,10 @@ def cmd_daily(args, s: Settings) -> int:
                 print("  â†’ Uploaded to YouTube")
             if result.instagram_published:
                 print("  â†’ Published to Instagram Reels")
-        else:
+        if result.instagram_error:
+            print(f"  Instagram Reels error: {result.instagram_error}")
+            return 1
+        if not result.video_result:
             print(f"âœ… Daily run: {result.error}")
         return 0
     else:
@@ -683,6 +700,12 @@ def build_parser() -> argparse.ArgumentParser:
                        help="actually schedule the video on YouTube; without it the run is dry-run only")
     daily.add_argument("--instagram", action="store_true", help="enable Instagram Reels publishing")
     daily.set_defaults(func=cmd_daily)
+
+    ig = sub.add_parser("instagram", help="Instagram Reels integration")
+    ig_sub = ig.add_subparsers(dest="instagram_command", required=True)
+    ig_doctor = ig_sub.add_parser("doctor", help="verify Meta account, permissions, token, and R2 (read-only)")
+    ig_doctor.add_argument("--env-file")
+    ig_doctor.set_defaults(func=cmd_instagram_doctor)
 
     m = sub.add_parser("make", help="make one video now")
     _common(m)

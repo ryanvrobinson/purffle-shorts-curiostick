@@ -67,6 +67,7 @@ class DailyRunResult:
     quality_report: QualityReport | None = None
     uploaded: bool = False
     instagram_published: bool = False
+    instagram_error: str = ""
     error: str = ""
     run_date: str = ""
     run_id: int = 0
@@ -339,22 +340,24 @@ class DailyAutomation:
                 log.info("Skipping YouTube upload (skip_upload=%s, settings.upload=%s)",
                          self.skip_upload, self.settings.upload)
 
-            # Instagram Reels publishing (if configured and not skipped)
+            # Instagram Reels publishing is attempted only when explicitly enabled.
             instagram_published = False
-            if not self.skip_instagram and self._instagram_configured():
+            instagram_error = ""
+            if not self.skip_instagram:
                 log.info("Publishing to Instagram Reels...")
                 try:
-                    from .instagram import publish_reel
+                    from .instagram import InstagramError, publish_reel
                     instagram_published = publish_reel(self.settings, result)
                     if instagram_published:
                         log.info("Instagram Reels publish successful")
                     else:
-                        log.warning("Instagram Reels publish returned false")
-                except Exception as e:
-                    log.warning("Instagram Reels publish failed (non-fatal): %s", e)
+                        instagram_error = "Instagram publisher returned no confirmed publication."
+                        log.error("%s", instagram_error)
+                except InstagramError as e:
+                    instagram_error = str(e)
+                    log.error("Instagram Reels publish failed: %s", instagram_error)
             else:
-                log.info("Skipping Instagram Reels (skip_instagram=%s, configured=%s)",
-                         self.skip_instagram, self._instagram_configured())
+                log.info("Skipping Instagram Reels (skip_instagram=%s)", self.skip_instagram)
 
             # Record successful completion
             self.tracker.complete_run(
@@ -364,6 +367,7 @@ class DailyAutomation:
             return DailyRunResult(
                 ok=True, video_result=result, quality_report=quality_report,
                 uploaded=uploaded, instagram_published=instagram_published,
+                instagram_error=instagram_error,
                 run_date=run_date, run_id=run_id
             )
 
@@ -385,12 +389,6 @@ class DailyAutomation:
             issues.append("YouTube upload enabled but credentials.json not found")
         if issues:
             log.warning("Configuration issues: %s", "; ".join(issues))
-
-    def _instagram_configured(self) -> bool:
-        """Check if Instagram publishing is configured."""
-        from .instagram import is_instagram_configured
-        return is_instagram_configured()
-
 
 # ------------------------------------------------------------------ slot scheduling helpers
 
