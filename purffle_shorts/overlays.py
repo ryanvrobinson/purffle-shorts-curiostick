@@ -1230,10 +1230,10 @@ def _end_card_frame(
     composites cleanly over the footage. Uses pixel-esthetic typography, a
     thinking stickman mascot, and small animated particle stars."""
     W, H = settings.width, settings.height
-    
+
     # --- dark pixel-art background ---
     img = Image.new("RGBA", (W, H), (10, 10, 14, 255))  # very dark near-black
-    
+
     # --- pixel-art title: CURIOSTICK ---
     title_font_size = int(min(W, H) * 0.15)
     title_font = load_font(str(font_path) if font_path else None, title_font_size)
@@ -1244,7 +1244,7 @@ def _end_card_frame(
     ascent, descent = title_font.getmetrics()
     bd = ImageDraw.Draw(img)
     bd.text((title_x, title_y), title_text, font=title_font, fill=(233, 255, 0, 255))  # CurioStick yellow
-    
+
     # --- middle text: CURIOUS FOR MORE / MIND-BLOWING FACTS? ---
     middle_font_size = int(min(W, H) * 0.08)
     middle_font = load_font(str(font_path) if font_path else None, middle_font_size)
@@ -1258,7 +1258,7 @@ def _end_card_frame(
     m2_y = int(H * 0.55)
     bd.text((m1_x, m1_y), middle_text1, font=middle_font, fill=(233, 255, 0, 255))  # CurioStick yellow
     bd.text((m2_x, m2_y), middle_text2, font=middle_font, fill=(255, 255, 255, 255))  # White
-    
+
     # --- bottom text: SUBSCRIBE FOR MORE ---
     bottom_font_size = int(min(W, H) * 0.07)
     bottom_font = load_font(str(font_path) if font_path else None, bottom_font_size)
@@ -1267,7 +1267,7 @@ def _end_card_frame(
     b_x = (W - b_w) // 2
     b_y = int(H * 0.75)
     bd.text((b_x, b_y), bottom_text, font=bottom_font, fill=(233, 255, 0, 255))  # CurioStick yellow
-    
+
     # --- pixel-art stickman mascot ---
     mascot_x = int(W * 0.85)
     mascot_y = int(H * 0.50)
@@ -1282,7 +1282,7 @@ def _end_card_frame(
     # Legs
     bd.rectangle((mascot_x - ms//4, mascot_y + ms*1.5, mascot_x - ms//4 - ms, mascot_y + ms*2.5), fill=(233, 255, 0, 255))
     bd.rectangle((mascot_x + ms//4, mascot_y + ms*1.5, mascot_x + ms//4 + ms, mascot_y + ms*2.5), fill=(233, 255, 0, 255))
-    
+
     # --- pixel stars/particles ---
     import random
     random.seed(42)  # deterministic star field
@@ -1292,7 +1292,7 @@ def _end_card_frame(
         s_size = random.randint(1, 3)
         s_alpha = random.randint(100, 255)
         bd.ellipse((sx - s_size, sy - s_size, sx + s_size, sy + s_size), fill=(255, 255, 255, s_alpha))
-    
+
     dest = work / name
     img.save(dest, compress_level=1)
     return dest
