@@ -420,11 +420,17 @@ The caption font is downloaded once from Google Fonts (Anton for Latin scripts, 
 
 **Visual sources** (`VISUAL_SOURCES`, tried in order per scene): `pexels`, `pixabay`, `local` (your `media/` folder, matched by filename keywords), `openai-images` (gpt-image-1 / DALL·E 3), `pollinations` (AI images), `agnes` (Agnes AI image generation). Searches and AI images follow the output shape (portrait, landscape or square).
 
-> **Agnes AI images:** set `AGNES_API_KEY` in your environment and add `agnes` to `VISUAL_SOURCES` (for example `VISUAL_SOURCES=agnes,pexels,pixabay`). The default model is `agnes-image-2.5-flash`; override it with `AGNES_IMAGE_MODEL`. Agnes requests use `https://apihub.agnes-ai.com/v1/images/generations`. Keep the API key private and out of source control. To check the endpoint without spending credits, run `python scripts/agnes_smoke.py`; add `--live` only when you intend to make one billable request.
+> **Agnes AI images:** set `AGNES_API_KEY` in your environment and add `agnes` to `VISUAL_SOURCES` (for example `VISUAL_SOURCES=agnes,pexels,pixabay`). The model is `agnes-image-2.5-flash`; override it with `AGNES_IMAGE_MODEL`. Agnes requests use `https://apihub.agnes-ai.com/v1/images/generations`, `size=1K` and an explicit ratio (`9:16` for Shorts; currently documented 1K output is 736x1312). The pipeline accepts one result per scene and validates it before use. Agnes is tried before other configured AI image sources. Keep the API key private and out of source control. To check local configuration without spending credits, run `python scripts/agnes_smoke.py`; add `--live` only when you intend to make a billable request.
 
 If Agnes is unavailable or its key is missing, a diagnostic is logged and the next configured visual source is tried.
 
 **Hybrid visuals:** `--visual-mode hybrid` keeps the stock-first rule for most scenes but reserves every Nth scene (default: every second scene, starting with scene 2) for a topic-specific AI image. Configure both a stock source and an AI source, for example `VISUAL_SOURCES=pixabay,agnes` (or `--visuals pixabay,agnes`). Use `HYBRID_IMAGE_EVERY` / `--hybrid-image-every` to change the interval (minimum 2). If the AI provider is missing or fails, that scene falls back to stock footage and the log says so. The default `VISUAL_MODE=auto` preserves the previous stock-first behaviour.
+
+**Agnes-only preview:** `--visual-choice agnes-only` requests Agnes for every scene and stops the video if an image cannot be generated or validated. It does not substitute stock footage or a gradient. To render a local preview Short (requires a working `AGNES_API_KEY`; each scene may use Agnes credits):
+
+```bash
+python -m purffle_shorts make --topic "How octopuses change color" --visuals agnes --visual-choice agnes-only --aspect 9:16 --no-upload
+```
 
 > **Pollinations without a key is no longer practical for whole videos.** Tested on 29 September 2026: the first request returned an image, the next ones answered HTTP 402 "payment required", roughly one image every few minutes. When that happens PurffleShorts stops asking for the rest of that video and those scenes fall back to the next source. `POLLINATIONS_API_KEY` is sent as a Bearer token for keyed access; that path has not been tested here. Pexels and Pixabay keys are free and are the dependable choice.
 

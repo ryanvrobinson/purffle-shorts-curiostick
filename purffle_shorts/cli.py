@@ -84,7 +84,7 @@ def _common(p: argparse.ArgumentParser) -> None:
     g.add_argument("--hybrid-image-every", type=int,
                    help="hybrid mode: make every Nth scene an AI image (min 2, default 2)")
     g.add_argument("--visual-choice", choices=["stock-first", "ai-first", "suitability", "agnes-only"],
-                   help="how to pick stock vs AI per scene: stock-first (default), ai-first, suitability (filmable->stock, concept->AI), agnes-only (Agnes for every scene; error if unavailable)")
+                   help="how to pick visuals per scene: stock-first (default), ai-first, suitability (filmable->stock, concept->AI), agnes-only (Agnes for every scene; fail without stock/gradient fallback)")
     g.add_argument("--research", action="store_true", help="enable claim-based fact verification for the script")
     g.add_argument("--verify-facts", action="store_true", dest="research", help="alias for --research")
     g.add_argument("--storyboard-only", action="store_true", help="write the script and stop before rendering (draft for review)")
