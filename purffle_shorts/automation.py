@@ -341,10 +341,13 @@ class DailyAutomation:
                          self.skip_upload, self.settings.upload)
 
             # Instagram Reels publishing is attempted only when explicitly enabled.
-            instagram_published = False
-            instagram_error = ""
-            if not self.skip_instagram:
-                log.info("Publishing to Instagram Reels...")
+            # YouTube must succeed first; Instagram is only attempted on success
+            if not result.ok:
+                log.info("YouTube publish did not succeed; skipping Instagram Reels")
+            elif not self.settings.upload and not os.getenv("INSTAGRAM_ENABLED"):
+                log.info("Instagram Reels disabled by default (set INSTAGRAM_ENABLED=1 to opt-in)")
+            else:
+                log.info("Attempting Instagram Reels publish (opt-in via INSTAGRAM_ENABLED)")
                 try:
                     from .instagram import InstagramError, publish_reel
                     instagram_published = publish_reel(self.settings, result)
@@ -356,8 +359,6 @@ class DailyAutomation:
                 except InstagramError as e:
                     instagram_error = str(e)
                     log.error("Instagram Reels publish failed: %s", instagram_error)
-            else:
-                log.info("Skipping Instagram Reels (skip_instagram=%s)", self.skip_instagram)
 
             # Record successful completion
             self.tracker.complete_run(

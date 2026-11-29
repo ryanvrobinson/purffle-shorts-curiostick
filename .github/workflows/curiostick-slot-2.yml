@@ -64,7 +64,18 @@ jobs:
       UPLOAD: "true"
       GOOGLE_CLIENT_SECRETS_FILE: "credentials.json"
       YT_TOKEN_FILE: "token.json"
-      YT_PRIVACY: "private"
+      # ── Instagram Reels (optional, opt-in) ──
+      INSTAGRAM_ENABLED: "false"           # set to "true" to opt-in per-run
+      INSTAGRAM_APP_ID: ${{ secrets.INSTAGRAM_APP_ID }}
+      INSTAGRAM_APP_SECRET: ${{ secrets.INSTAGRAM_APP_SECRET }}
+      INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+      # R2 Cloudflare credentials for Reels video hosting
+      R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+      R2_BUCKET: ${{ secrets.R2_BUCKET }}
+      R2_ACCESS_KEY: ${{ secrets.R2_ACCESS_KEY }}
+      R2_SECRET_KEY: ${{ secrets.R2_SECRET_KEY }}
+      R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
+            YT_PRIVACY: "private"
       YT_DAILY_LIMIT: "6"
       SYNTHETIC_MEDIA: "true"
       KEEP_VIDEOS: "true"
@@ -104,6 +115,7 @@ jobs:
           RUN_DATE=$(TZ=Asia/Kolkata date +%F)
           ARGS="--slot ${{ env.SLOT }} --date $RUN_DATE --verbose"
           if [ "${{ inputs.publish }}" = "true" ] || [ "${{ github.event_name }}" = "schedule" ]; then ARGS="$ARGS --publish"; fi
+          if [ "$INSTAGRAM_ENABLED" = "true" ]; then ARGS="$ARGS --instagram"; fi
           python -m purffle_shorts daily $ARGS
 
       - name: Record failure details (if run failed)
