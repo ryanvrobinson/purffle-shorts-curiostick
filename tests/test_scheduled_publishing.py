@@ -9,9 +9,9 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock
+from zoneinfo import ZoneInfo
 
 import pytest
-from zoneinfo import ZoneInfo
 
 from purffle_shorts import youtube as Y
 from purffle_shorts.automation import (
@@ -22,7 +22,7 @@ from purffle_shorts.automation import (
     slot_key,
     slot_publish_moments,
 )
-from purffle_shorts.config import Settings
+from purffle_shorts.config import ConfigError, Settings
 from purffle_shorts.history import History
 from purffle_shorts.pipeline import Result
 from purffle_shorts.quality import QualityCheck, QualityReport
@@ -491,7 +491,7 @@ def test_daily_parser_slot_flags(tmp_path, monkeypatch):
 
 
 def test_invalid_slot_is_rejected():
-    with pytest.raises(Exception):
+    with pytest.raises(ConfigError):
         SlotAutomation(Settings(), slot=9)
 
 

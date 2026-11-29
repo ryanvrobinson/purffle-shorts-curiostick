@@ -528,7 +528,7 @@ class QualityGate:
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
             # Look for per-scene word timings in metadata (stored by the pipeline)
-            visuals = meta.get("visuals", [])
+            meta.get("visuals", [])
             # The SRT contains caption chunks with start/end times; we check that
             # at least one caption exists and its times are within the video duration.
             assert result.video is not None

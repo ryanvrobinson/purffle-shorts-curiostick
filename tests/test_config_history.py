@@ -1,8 +1,8 @@
+from purffle_shorts import overlays as O
 from purffle_shorts.config import Settings, parse_resolution
 from purffle_shorts.history import History
-from purffle_shorts.utils import redact
 from purffle_shorts.timing import Chunk, Word
-from purffle_shorts import overlays as O
+from purffle_shorts.utils import redact
 
 
 def test_legacy_env_names_still_work(monkeypatch):

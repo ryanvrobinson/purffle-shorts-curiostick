@@ -469,7 +469,7 @@ def test_claim_extraction_keeps_scene_indices_within_the_script():
 
 def test_unsupported_claim_is_never_marked_verified():
     """With no supporting sources, claims are needs_human_review -- never verified."""
-    from purffle_shorts.research import VERIFIED, NEEDS_HUMAN_REVIEW, verify_claims
+    from purffle_shorts.research import NEEDS_HUMAN_REVIEW, VERIFIED, verify_claims
 
     claims = ["The bacteria-powered LED generates usable electricity.", "Mars has two moons."]
     result = verify_claims(claims, [])

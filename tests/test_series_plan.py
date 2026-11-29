@@ -1,12 +1,10 @@
 """Seven-day, 21-Headline series plan tests. No network, fake LLM."""
 
-from datetime import date, datetime, timedelta
-
-import pytest
+from datetime import datetime, timedelta
 
 from purffle_shorts.config import Settings
 from purffle_shorts.history import History
-from purffle_shorts.planner import SEVEN_DAY_DAYS, SLOTS_PER_DAY, plan_seven_day
+from purffle_shorts.planner import SEVEN_DAY_DAYS, plan_seven_day
 
 
 class FakeLLM:

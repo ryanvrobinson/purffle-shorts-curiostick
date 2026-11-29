@@ -1,27 +1,27 @@
-name: CurioStick — Groq Diagnostic (temporary)
+name: CurioStick -- NVIDIA Diagnostic (temporary)
 
 on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "Ignore — diagnostic only, no publishing"
+        description: "Ignore -- diagnostic only, no publishing"
         type: boolean
         default: false
 
 concurrency:
-  group: curiostick-groq-diagnostic
+  group: curiostick-nvidia-diagnostic
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
-  groq-diagnostic:
+  nvidia-diagnostic:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      # ── Groq diagnostic ──
-      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      # -- NVIDIA diagnostic --
+      NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
 
     steps:
       - uses: actions/checkout@v4
@@ -37,7 +37,7 @@ jobs:
       - name: Verify jsonschema import
         run: python -c "from jsonschema import Draft7Validator; print('JSONSCHEMA_IMPORT_OK')"
 
-      - name: Run Groq diagnostic tests
+      - name: Run NVIDIA diagnostic tests
         env:
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-        run: python scripts/groq_diagnostic.py
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+        run: python scripts/nvidia_diagnostic.py

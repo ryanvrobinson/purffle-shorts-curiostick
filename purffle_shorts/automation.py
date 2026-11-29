@@ -3,24 +3,22 @@ and upload safeguards. Designed for Windows Task Scheduler."""
 
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
 import os
 import sys
-import time
 from dataclasses import dataclass
-from datetime import datetime, time as dtime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
+from datetime import time as dtime
 from pathlib import Path
-from typing import Optional
 from zoneinfo import ZoneInfo
 
+from . import youtube
 from .config import ConfigError, Settings
 from .history import History, now_iso
-from . import youtube
+from .llm import LLMError
 from .pipeline import Result, Studio
 from .quality import QualityGate, QualityReport
-from .llm import LLMError
 
 log = logging.getLogger("purffle")
 
@@ -65,8 +63,8 @@ SLOT_LABELS: dict[int, str] = {1: "9:00 AM IST", 2: "2:00 PM IST", 3: "7:00 PM I
 class DailyRunResult:
     """Result of a daily automation run."""
     ok: bool
-    video_result: Optional[Result] = None
-    quality_report: Optional[QualityReport] = None
+    video_result: Result | None = None
+    quality_report: QualityReport | None = None
     uploaded: bool = False
     instagram_published: bool = False
     error: str = ""
@@ -79,7 +77,7 @@ class RunLock:
 
     def __init__(self, lock_path: Path):
         self.lock_path = lock_path
-        self.lock_fd: Optional[int] = None
+        self.lock_fd: int | None = None
         self.acquired = False
 
     def acquire(self, timeout: float = 0) -> bool:
@@ -104,7 +102,7 @@ class RunLock:
             os.fsync(self.lock_fd)
             self.acquired = True
             return True
-        except (OSError, IOError, BlockingIOError):
+        except (OSError, BlockingIOError):
             if self.lock_fd is not None:
                 try:
                     os.close(self.lock_fd)
@@ -172,7 +170,7 @@ class DailyRunTracker:
                 )
             """)
 
-    def get_today_run(self, run_date: str) -> Optional[dict]:
+    def get_today_run(self, run_date: str) -> dict | None:
         """Get today's run record if it exists."""
         rows = self.history._all(
             "SELECT * FROM daily_runs WHERE run_date = ?", (run_date,)
@@ -197,7 +195,7 @@ class DailyRunTracker:
         )
         return run_id
 
-    def complete_run(self, run_id: int, video_id: Optional[int], quality_passed: bool,
+    def complete_run(self, run_id: int, video_id: int | None, quality_passed: bool,
                      uploaded: bool, instagram_published: bool, error: str = "") -> None:
         """Mark the run as completed or failed."""
         status = "completed" if not error else "failed"
@@ -236,7 +234,7 @@ class DailyAutomation:
         self.history = History(settings.data_path / "history.db")
         self.tracker = DailyRunTracker(self.history)
         self.studio = Studio(self.settings)
-        self._lock: Optional[RunLock] = None
+        self._lock: RunLock | None = None
 
     def _get_run_date(self) -> str:
         """Get today's date in the configured timezone."""
@@ -456,8 +454,8 @@ class SlotRunResult:
     key: str
     publish_at_utc: str | None = None
     publish_at_ist: str | None = None
-    video_result: Optional[Result] = None
-    quality_report: Optional[QualityReport] = None
+    video_result: Result | None = None
+    quality_report: QualityReport | None = None
     uploaded: bool = False
     youtube_id: str | None = None
     skipped: bool = False

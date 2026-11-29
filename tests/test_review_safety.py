@@ -251,6 +251,7 @@ def test_upload_record_invalid_video_never_attempts_upload(settings, tmp_path, m
 def test_upload_scheduled_success_is_private_and_records_video_id(settings, tmp_path, monkeypatch):
     """Scheduled upload: private + future publishAt, video ID recorded, status 'scheduled' (not 'published')."""
     from datetime import datetime, timezone
+
     import purffle_shorts.youtube as YT
     video = tmp_path / "short.mp4"
     _valid_video(video)
@@ -306,7 +307,7 @@ def test_run_summary_reports_dry_run_no_upload(settings, tmp_path):
 
 def test_run_summary_reports_scheduled_not_published(settings, tmp_path):
     """Scheduled slot: summary says 'scheduled as private, goes public X' — never 'published'."""
-    studio = Studio(settings)
+    Studio(settings)
     out = SlotRunResult(
         ok=True, slot=3, run_date="2026-11-02", key="2026-11-02-slot-3",
         publish_at_ist="2026-11-02T19:00:00+05:30",

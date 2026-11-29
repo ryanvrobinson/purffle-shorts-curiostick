@@ -1,5 +1,4 @@
 ﻿import os
-from pathlib import Path
 from io import BytesIO
 
 import pytest
@@ -593,7 +592,6 @@ def test_agnes_image_with_qa_retries_on_qc_failure(tmp_path, monkeypatch):
 def test_agnes_image_with_qa_fails_after_all_retries(tmp_path, monkeypatch):
     """All attempts return blank images, so QA returns None."""
     def fake_agnes(prompt, dest, key, model, orientation, **kwargs):
-        import os
         Image.new("RGB", (512, 768), "#FF7A18").save(dest, "PNG")
         return dest
 
@@ -715,8 +713,9 @@ def test_ai_failure_for_one_scene_does_not_abort_others(monkeypatch, tmp_path):
 
 def test_all_slot_workflows_request_mixed_visual_sources():
     """All three scheduled workflows enable hybrid mixing of Pixabay stock and Agnes AI images."""
-    import yaml
     from pathlib import Path as P
+
+    import yaml
     root = P(__file__).resolve().parent.parent
     for name in ("curiostick-slot-1.yml", "curiostick-slot-2.yml", "curiostick-slot-3.yml"):
         data = yaml.safe_load((root / ".github/workflows" / name).read_text(encoding="utf-8"))

@@ -18,7 +18,6 @@ from purffle_shorts.script import (
     translate_script,
     validate_opening_hook,
     word_count,
-    write_script,
 )
 
 
@@ -325,7 +324,7 @@ def _curio_stick_draft() -> Script:
 def test_length_rule_is_a_permitted_range_not_an_exact_count():
     """The length target is a centre with a +/-30% permitted window:
     ~109 words is acceptable for a 117-word target; 66 and 78 are below the 87-word floor."""
-    settings = Settings(target_seconds=45)  # 45s * 2.6 words/s = 117-word target
+    Settings(target_seconds=45)  # 45s * 2.6 words/s = 117-word target
     target = scene_plan("facts", 45)[0]
     assert target == 117
     lo, hi = int(0.75 * target), int(1.3 * target)  # 87 .. 152

@@ -23,11 +23,10 @@ import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
 
 from .config import Settings
 from .pipeline import Result
-from .utils import http, raise_for_status
+from .utils import raise_for_status
 
 log = logging.getLogger("purffle")
 
@@ -43,7 +42,7 @@ class InstagramConfig:
     access_token: str
 
     @classmethod
-    def from_env(cls) -> Optional["InstagramConfig"]:
+    def from_env(cls) -> InstagramConfig | None:
         """Load config from environment variables."""
         app_id = os.getenv("INSTAGRAM_APP_ID")
         app_secret = os.getenv("INSTAGRAM_APP_SECRET")
@@ -60,17 +59,15 @@ class InstagramConfig:
 class PublishResult:
     """Result of an Instagram publish attempt."""
     ok: bool
-    media_id: Optional[str] = None
-    permalink: Optional[str] = None
+    media_id: str | None = None
+    permalink: str | None = None
     error: str = ""
 
 
 def _create_media_container(config: InstagramConfig, video_path: Path, caption: str) -> str:
     """Create a media container for the Reel. Returns the container ID."""
-    import requests
 
-    url = f"{API_BASE}/{config.user_id}/media"
-    params = {
+    {
         "media_type": "REELS",
         "video_url": f"file://{video_path.absolute()}",  # Will need to be accessible URL
         "caption": caption,

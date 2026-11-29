@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import quote
 
-from PIL import Image, ImageChops, ImageFilter, ImageStat, UnidentifiedImageError
+from PIL import Image, ImageFilter, ImageStat, UnidentifiedImageError
 
 from . import ffmpeg
 from .config import Settings
@@ -161,13 +161,12 @@ FILMABLE_KEYWORDS = {
     "ocean", "sea", "beach", "coast", "island", "lake", "river", "waterfall", "mountain", "mountains",
     "valley", "canyon", "desert", "forest", "jungle", "woods", "cave", "glacier", "volcano", "reef",
     "city", "town", "village", "street", "road", "bridge", "building", "temple", "ruins", "castle",
-    "waterfall", "park", "garden", "farm", "field", "meadow", "countryside", "savanna", "tundra",
-    "iceberg", "glacier", "cliff", "canyon", "archipelago", "lagoon", "marsh", "swamp", "delta",
-    "street", "avenue", "plaza", "skyline", "downtown", "harbor", "port", "dock", "lighthouse",
-    "airport", "station", "market", "bazaar", "canyon", "gorge", "plateau", "steppe", "prairie",
+    "park", "garden", "farm", "field", "meadow", "countryside", "savanna", "tundra",
+    "iceberg", "cliff", "archipelago", "lagoon", "marsh", "swamp", "delta",
+    "avenue", "plaza", "skyline", "downtown", "harbor", "port", "dock", "lighthouse",
+    "airport", "station", "market", "bazaar", "gorge", "plateau", "steppe", "prairie",
     "animal", "wildlife", "lion", "elephant", "tiger", "bear", "wolf", "deer", "whale", "dolphin",
-    "shark", "octopus", "turtle", "bird", "eagle", "penguin", "fish", "coral", "reef",
-    "snow", "rain", "storm", "sunset", "sunrise", "fog", "mist", "cloud", "sky", "night", "day",
+    "shark", "octopus", "turtle", "bird", "eagle", "penguin", "fish", "coral", "snow", "rain", "storm", "sunset", "sunrise", "fog", "mist", "cloud", "sky", "night", "day",
     "weather", "season", "autumn", "winter", "spring", "summer", "leaf", "flower", "tree",
 }
 
@@ -459,7 +458,6 @@ def agnes_image_with_qa(
         style_hint="documentary",
     ) if (narration or visual_description) else prompt
 
-    last_result: ImageQualityResult | None = None
     current_prompt = effective_prompt
 
     for attempt in range(max_retries + 1):
@@ -480,7 +478,6 @@ def agnes_image_with_qa(
 
         # Run quality control on the generated image.
         qr = validate_image_quality(dest, prompt=current_prompt, min_dimension=512)
-        last_result = qr
 
         if qr.passed:
             log.info(
@@ -1046,7 +1043,7 @@ class Visuals:
         configured = list(dict.fromkeys(self.sources))
         stock_sources = [x for x in configured if x in STOCK_SOURCES]
         ai_sources = [x for x in configured if x in AI_SOURCES]
-        unknown_sources = [x for x in configured if x not in STOCK_SOURCES | AI_SOURCES]
+        [x for x in configured if x not in STOCK_SOURCES | AI_SOURCES]
         report = {"scene": idx + 1, "query": query, "topic": topic, "attempts": [], "chosen": None, "reason": ""}
 
         def note(**kw) -> None:

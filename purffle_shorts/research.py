@@ -16,9 +16,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import Optional
 
-from .config import Settings
 from .llm import LLM, LLMError
 from .topics import Topic
 from .utils import redact
@@ -216,7 +214,7 @@ def _claim_relevance(claim: str, source: dict, context: str = "") -> bool:
 def verify_claims(
     claims: list[str],
     sources: list[dict],
-    llm: Optional[LLM] = None,
+    llm: LLM | None = None,
     context: str = "",
 ) -> list[Claim]:
     """Verify each claim against the gathered sources.
@@ -256,7 +254,7 @@ def verify_claims(
 def verify_script_claims(
     script_claims: list[tuple[int, str]],
     topic: Topic,
-    llm: Optional[LLM] = None,
+    llm: LLM | None = None,
 ) -> VerificationReport:
     """Verify all claims in a script against the topic's gathered sources.
 

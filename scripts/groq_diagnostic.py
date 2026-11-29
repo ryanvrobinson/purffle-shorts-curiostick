@@ -14,7 +14,7 @@ sys.path.insert(0, "/workspaces/purffle-shorts-curiostick")
 import requests
 from jsonschema import Draft7Validator
 
-from purffle_shorts.script import SCRIPT_SCHEMA, SCENE_SCHEMA
+from purffle_shorts.script import SCENE_SCHEMA, SCRIPT_SCHEMA
 
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 GROQ_MODEL = "openai/gpt-oss-20b"

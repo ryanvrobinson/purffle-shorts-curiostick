@@ -3,7 +3,6 @@ import pytest
 from purffle_shorts import analytics
 from purffle_shorts.history import History
 
-
 HEADER = (
     "Video ID,Views,Likes,Subscribers gained,Stayed to watch (%),Average view duration,"
     "Average percentage viewed (%),Topic category,Video duration\n"

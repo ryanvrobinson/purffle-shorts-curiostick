@@ -555,7 +555,7 @@ def cmd_daily(args, s: Settings) -> int:
     (with --publish) schedule a private YouTube video for the slot's IST time.
     Without --publish the slot run is a dry run that never touches YouTube.
     """
-    from .automation import DailyAutomation, SLOT_LABELS, SlotAutomation
+    from .automation import SLOT_LABELS, DailyAutomation, SlotAutomation
 
     if args.slot is not None:
         automation = SlotAutomation(
