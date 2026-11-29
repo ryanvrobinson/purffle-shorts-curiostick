@@ -38,6 +38,37 @@ def test_auto_picks_first_configured(monkeypatch):
     assert L.resolve_provider_name(Settings()) == "gemini"
 
 
+def test_auto_prefers_nvidia_and_uses_groq_fallback_without_api_calls(monkeypatch):
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvidia-test-key")
+    monkeypatch.setenv("GROQ_API_KEY", "groq-test-key")
+    settings = Settings(
+        llm_fallbacks=["groq"],
+        llm_model="nvidia/nemotron-3.5-super-vl-120b-a12b",
+    )
+    chain = L.LLM(settings)
+
+    assert L.resolve_provider_name(settings) == "nvidia"
+    assert [provider.name for provider in chain.providers] == ["nvidia", "groq"]
+    assert chain.providers[0].model == settings.llm_model
+    assert chain.providers[0].api_key == "nvidia-test-key"
+    assert chain.providers[1].api_key == "groq-test-key"
+
+    calls = []
+
+    def nvidia_fails(*args, **kwargs):
+        calls.append("nvidia")
+        raise L.LLMError("mock NVIDIA outage")
+
+    def groq_succeeds(*args, **kwargs):
+        calls.append("groq")
+        return '{"provider": "groq"}'
+
+    monkeypatch.setattr(chain.providers[0], "complete", nvidia_fails)
+    monkeypatch.setattr(chain.providers[1], "complete", groq_succeeds)
+    assert chain.complete_json("system", "user") == {"provider": "groq"}
+    assert calls == ["nvidia", "groq"]
+
+
 def test_no_provider_gives_helpful_error(monkeypatch):
     monkeypatch.setattr(L, "_ollama_up", lambda url: False)
     with pytest.raises(L.LLMError, match="demo"):

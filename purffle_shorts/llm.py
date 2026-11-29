@@ -111,7 +111,8 @@ PRESETS: dict[str, Preset] = {p.name: p for p in [
     Preset("lmstudio", "LM Studio (local, free)", "http://localhost:1234/v1", (), "local-model",
            json_mode=False, local=True),
     Preset("custom", "Any OpenAI-compatible URL (LLM_BASE_URL)", "", ("LLM_API_KEY",), ""),
-    Preset("nvidia", "NVIDIA (Nemotron, fast)", "https://integrate.api.nvidia.com/v1", ("NVIDIA_API_KEY",), "nvidia"),
+    Preset("nvidia", "NVIDIA (Nemotron, fast)", "https://integrate.api.nvidia.com/v1", ("NVIDIA_API_KEY",),
+           "nvidia/nemotron-3.5-super-vl-120b-a12b"),
 ]}
 
 AUTO_ORDER = ["openai", "anthropic", "gemini", "groq", "nvidia", "openrouter", "deepseek", "mistral", "together", "xai"]

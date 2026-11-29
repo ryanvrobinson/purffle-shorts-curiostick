@@ -103,7 +103,7 @@ def prepare_segment(item: MediaItem, seconds: float, idx: int, settings: Setting
                 lo = min(0.5, max_start)
                 hi = max(lo, min(max_start, src * 0.35))
                 # Use a deterministic pseudo-random value based on segment index and clip duration.
-                digest = hashlib.sha256(f"{item.key}:{idx}".encode("utf-8")).digest()
+                digest = hashlib.sha256(f"{item.key}:{idx}".encode()).digest()
                 deterministic_offset = int.from_bytes(digest[:4], "big") / 0xFFFFFFFF
                 start_pos = lo + deterministic_offset * (hi - lo)
                 # Use -ss after -i for frame-accurate seeking to avoid timestamp issues with VFR
@@ -222,6 +222,14 @@ def compose(settings: Settings, segments: list[Path], lengths: list[float], voic
                  f"fade=t=out:st={max(0.0, u - 0.25):.3f}:d=0.25:alpha=1[card]")
         overlay("card", f"x={cx}:y={cy}:eof_action=pass:format=auto", "vcard")
         idx += 1
+    if plan.end_card:
+        playlist, x, y, e_start, e_dur = plan.end_card
+        inputs += ["-f", "concat", "-safe", "0", "-i", str(playlist.resolve())]
+        f.append(f"[{idx}:v]setpts=PTS-STARTPTS+{e_start:.3f}/TB,format=rgba[ec]")
+        overlay("ec",
+                f"x={x}:y={y}:enable='gte(t,{e_start:.3f})*lte(t,{e_start + e_dur:.3f})':format=auto",
+                "vec")
+        idx += 1
     if plan.mode == "pillow":
         if plan.captions:
             inputs += ["-f", "concat", "-safe", "0", "-i", str(plan.captions.resolve())]
@@ -255,14 +263,6 @@ def compose(settings: Settings, segments: list[Path], lengths: list[float], voic
     if plan.mode == "ass" and plan.ass:
         f.append(f"[{last}]ass={plan.ass.name}:fontsdir={plan.fonts_dir.name if plan.fonts_dir else '.'}[vass]")
         last = "vass"
-    if plan.end_card:
-        playlist, x, y, e_start, e_dur = plan.end_card
-        inputs += ["-f", "concat", "-safe", "0", "-i", str(playlist.resolve())]
-        f.append(f"[{idx}:v]format=rgba[ec]")
-        overlay("ec",
-                f"x={x}:y={y}:enable='gte(t,{e_start:.3f})*lte(t,{e_start + e_dur:.3f})':format=auto",
-                "vec")
-        idx += 1
     f.append(f"[{last}]format=yuv420p[vout]")
 
     # Audio: voice (+ music ducked under it) -> loudness normalised.

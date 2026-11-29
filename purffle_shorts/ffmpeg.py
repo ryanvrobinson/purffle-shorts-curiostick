@@ -368,7 +368,7 @@ def run(args: list[str], *, label: str = "ffmpeg", cwd: str | Path | None = None
 
 # --------------------------------------------------------------------------- probing
 
-_probe_cache: "OrderedDict[tuple, dict]" = OrderedDict()
+_probe_cache: OrderedDict[tuple, dict] = OrderedDict()
 _probe_lock = threading.Lock()
 _PROBE_CACHE_MAX = 128
 

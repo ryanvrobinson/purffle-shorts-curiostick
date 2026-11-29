@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import analytics, ffmpeg, notify, research, topics, tts, youtube
-from .config import MAX_TARGET_SECONDS, Settings, duration_window, short_duration_bounds
+from .config import Settings, duration_window, short_duration_bounds
 from .history import History, now_iso
 from .llm import LLM, LLMConfigError, LLMNotConfigured
 from .media import AI_SOURCES, MediaItem, Visuals
@@ -517,7 +517,7 @@ class Studio:
                     "Narration too long (%.1fs incl. pad; max %.1fs), attempting script reduction",
                     total, max_dur,
                 )
-                for reduce_attempt in range(2):
+                for _reduce_attempt in range(2):
                     if s.llm_provider is None or s.llm_provider == "off":
                         break
                     try:

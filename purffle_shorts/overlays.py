@@ -307,7 +307,7 @@ class CapStyle:
     active_scale: float = 1.12
     pop: bool = True
     font: str = "anton"
-    design: "CaptionDesign | None" = None      # per-style overrides of the shared design system
+    design: CaptionDesign | None = None      # per-style overrides of the shared design system
 
 
 CAPTION_STYLES = {
@@ -1229,7 +1229,6 @@ def _end_card_frame(
     cleanly over the footage."""
     W, H = settings.width, settings.height
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
 
     bw = int(W * 0.70 * scale)
     bh = int(H * 0.14 * scale)
@@ -1313,10 +1312,9 @@ def build_end_card(settings: Settings, font_path: Path | None, total: float, wor
         (2.20, 2.50, 1.00, 90, False, False),
     ]
 
-    fps = settings.fps
     entries: list[tuple[str, float]] = []
     t = start
-    for i, (s0, s1, scale, alpha, glow, bell) in enumerate(states):
+    for i, (_s0, s1, scale, alpha, glow, bell) in enumerate(states):
         name = f"endcard{i:02d}.png"
         _end_card_frame(settings, font_path, work, name, scale, alpha, glow, bell)
         until = min(start + dur, start + s1)

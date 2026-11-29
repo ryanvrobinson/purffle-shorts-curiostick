@@ -362,7 +362,8 @@ def test_validate_opening_hook_no_scenes():
 
 def test_narration_duration_normal_proceeds():
     """Normal-length narration proceeds successfully."""
-    from purffle_shorts.pipeline import END_PAD, duration_window; from purffle_shorts.config import Settings
+    from purffle_shorts.config import Settings
+    from purffle_shorts.pipeline import END_PAD, duration_window
     max_dur = float(duration_window(Settings().target_seconds)[1])
     total = round(30.0 + END_PAD, 3)
     assert total <= max_dur
@@ -371,7 +372,8 @@ def test_narration_duration_normal_proceeds():
 
 def test_narration_duration_overlong_triggers_reduction():
     """Overlong narration triggers script reduction."""
-    from purffle_shorts.pipeline import END_PAD, duration_window; from purffle_shorts.config import Settings
+    from purffle_shorts.config import Settings
+    from purffle_shorts.pipeline import END_PAD, duration_window
     total_too_long = round(999.0 + END_PAD, 3)
     max_dur = float(duration_window(Settings().target_seconds)[1])
     assert total_too_long > max_dur
@@ -380,7 +382,8 @@ def test_narration_duration_overlong_triggers_reduction():
 
 def test_narration_duration_still_too_long_after_reduction_raises():
     """System fails clearly if narration still exceeds after reduction."""
-    from purffle_shorts.pipeline import END_PAD, duration_window; from purffle_shorts.config import Settings
+    from purffle_shorts.config import Settings
+    from purffle_shorts.pipeline import END_PAD, duration_window
     total_still_long = round(99.0 + END_PAD, 3)
     max_dur = float(duration_window(Settings().target_seconds)[1])
     assert total_still_long > max_dur
