@@ -75,7 +75,41 @@ class FakeFlow:
             "&prompt=consent"
             "&include_granted_scopes=true"
         )
-        self.fail_token = fail_token
+
+    def run_local_server(self, host="127.0.0.1", port=0, open_browser=True,
+                         authorization_prompt_message='Please visit this URL to authorize this application: {url}',
+                         success_message='The authentication flow has completed. You may close this window.',
+                         redirect_uri_trailing_slash=True, timeout_seconds=None, **kwargs):
+        """Mock run_local_server for testing.
+
+        Simulates the real google-auth-oauthlib flow by:
+        1. Generating the authorization URL with redirect_uri
+        2. "Opening the browser" (no-op in test)
+        3. Receiving the authorization code from the callback
+        4. Exchanging the code for credentials via fetch_token()
+        5. Returning the credentials
+        """
+        # Generate the authorization URL with redirect_uri (matching real behavior)
+        auth_url, state = self.authorization_url(
+            access_type="offline",
+            prompt="consent",
+            include_granted_scopes="true",
+        )
+
+        # The authorization code would come from the callback URL.
+        # In a real flow, the local server captures the redirect from Google.
+        # In the test, we'll use a default code.
+        code = getattr(self, '_test_code', 'authcode123')
+
+        # Exchange the code for tokens
+        # If _test_no_refresh_token is set, don't issue a refresh token
+        if getattr(self, '_test_no_refresh_token', False):
+            # Don't call fetch_token, return credentials as-is (no refresh token)
+            return self.credentials
+        
+        self.fetch_token(authorization_response=f"http://localhost/?code={code}&state={state}")
+
+        return self.credentials
 
     @classmethod
     def from_client_secrets_file(cls, secrets_file, scopes):
@@ -157,15 +191,12 @@ def test_interactive_flow_without_refresh_token_is_rejected(tmp_path):
 
     with patch("google.oauth2.credentials.Credentials.from_authorized_user_file",
                return_value=None), \
-         patch("pathlib.Path.exists", return_value=True), \
-         patch("google_auth_oauthlib.flow.InstalledAppFlow") as mock_flow, \
-         patch("builtins.input", return_value="https://localhost/?code=abc&state=xyz"):
+         patch("google_auth_oauthlib.flow.InstalledAppFlow") as mock_flow:
         no_rt_flow = FakeFlow(FakeCreds(refresh_token=""))
-        no_rt_flow._creds.refresh_token = ""
+        no_rt_flow._test_no_refresh_token = True
         mock_flow.from_client_secrets_file.return_value = no_rt_flow
         with pytest.raises(Y.NotAuthorized, match="refresh token"):
             Y.get_credentials(s, interactive=True)
-
 
 # ------------------------------------------------------------------ get_credentials: backup before replace
 
@@ -456,11 +487,21 @@ def test_real_auth_url_contains_scope(tmp_path, monkeypatch, capsys):
     def fake_fetch_token(self, authorization_response=None, **kwargs):
         raise RuntimeError("token exchange not attempted in this test")
 
+    def fake_run_local_server(self, **kwargs):
+        self.authorization_url(
+            access_type="offline",
+            prompt="consent",
+            include_granted_scopes="true",
+        )
+        raise RuntimeError("token exchange not attempted in this test")
+
     with patch("google.oauth2.credentials.Credentials.from_authorized_user_file",
                return_value=None), \
          patch("pathlib.Path.exists", return_value=True), \
          patch("google_auth_oauthlib.flow.InstalledAppFlow.authorization_url",
                capture_auth_url), \
+         patch("google_auth_oauthlib.flow.InstalledAppFlow.run_local_server",
+               fake_run_local_server), \
          patch(
              "google_auth_oauthlib.flow.InstalledAppFlow.fetch_token",
                fake_fetch_token,
