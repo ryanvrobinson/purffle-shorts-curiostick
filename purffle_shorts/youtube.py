@@ -125,6 +125,16 @@ def _run_interactive_flow(secrets: Path, scopes: list[str]):
         open_browser=True,
     )
 
+    if not creds.refresh_token:
+        raise NotAuthorized(
+            "Google did not issue a refresh token. This can happen if you already "
+            "authorized this OAuth client before (Google issues refresh tokens only "
+            "on first grant) or if the client is not configured as a Desktop app in "
+            "Google Cloud Console. Revoke the client in your Google Account "
+            "permissions (myaccount.google.com/permissions), then run "
+            "'purffle-shorts auth' again."
+        )
+
     return creds
 
 
