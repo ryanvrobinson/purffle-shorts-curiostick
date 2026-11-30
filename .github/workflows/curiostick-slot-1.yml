@@ -106,9 +106,42 @@ jobs:
           printf '%s' "$YOUTUBE_TOKEN_JSON" > token.json
           chmod 600 credentials.json token.json
 
+      - name: Diagnose YouTube OAuth credential pairing (safe)
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          token_path = Path(os.getenv("YT_TOKEN_FILE", "token.json"))
+          client_path = Path(os.getenv("GOOGLE_CLIENT_SECRETS_FILE", "credentials.json"))
+          token = {}
+          client = {}
+          token_parses = client_parses = False
+          try:
+              token = json.loads(token_path.read_text(encoding="utf-8"))
+              token_parses = isinstance(token, dict)
+          except Exception:
+              pass
+          try:
+              raw = json.loads(client_path.read_text(encoding="utf-8"))
+              client = raw.get("installed") or raw.get("web") or {}
+              client_parses = isinstance(client, dict)
+          except Exception:
+              pass
+          token_scopes = token.get("scopes") or token.get("scope") or []
+          if isinstance(token_scopes, str):
+              token_scopes = token_scopes.split()
+          print(f"token_file_exists={token_path.is_file()}")
+          print(f"token_json_parses={token_parses}")
+          print(f"refresh_token_present={bool(token.get('refresh_token'))}")
+          print(f"client_secrets_json_parses={client_parses}")
+          print(f"token_client_matches_client_secrets={bool(token.get('client_id') and client.get('client_id') and token.get('client_id') == client.get('client_id'))}")
+          print(f"youtube_upload_scope_present={'https://www.googleapis.com/auth/youtube.upload' in token_scopes}")
+          print(f"configured_token_path_is_expected={token_path.as_posix() == 'token.json'}")
+          PY
+
       - name: Verify environment (doctor check)
         run: python -m purffle_shorts doctor
-        continue-on-error: true
 
       - name: Generate, quality-check and schedule Short for slot ${{ env.SLOT }}
         run: |
