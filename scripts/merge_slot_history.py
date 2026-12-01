@@ -16,9 +16,13 @@ import sqlite3
 import sys
 
 COLUMNS = (
-    "key, run_date, slot, publish_at_utc, youtube_id, title, status, "
-    "created_at, updated_at, error"
+    "key", "run_date", "slot", "publish_at_utc", "youtube_id", "video_id",
+    "instagram_state", "title", "status", "created_at", "updated_at", "error",
 )
+
+
+def _column_names(connection: sqlite3.Connection) -> set[str]:
+    return {row[1] for row in connection.execute("PRAGMA table_info(slot_uploads)")}
 
 
 def merge(remote_path: str, local_path: str) -> int:
@@ -29,23 +33,31 @@ def merge(remote_path: str, local_path: str) -> int:
     rcon = sqlite3.connect(remote_path)
     lcon = sqlite3.connect(local_path)
     try:
-        rows = rcon.execute(f"SELECT {COLUMNS} FROM slot_uploads").fetchall()
+        local_columns = _column_names(lcon)
+        for name, kind in (("video_id", "INTEGER"), ("instagram_state", "TEXT")):
+            if name not in local_columns:
+                lcon.execute(f"ALTER TABLE slot_uploads ADD COLUMN {name} {kind}")
+        local_columns = _column_names(lcon)
+        remote_columns = _column_names(rcon)
+        columns = [name for name in COLUMNS if name in local_columns and name in remote_columns]
+        if "key" not in columns:
+            raise sqlite3.DatabaseError("slot_uploads is missing its key column")
+        column_sql = ", ".join(columns)
+        rows = rcon.execute(f"SELECT {column_sql} FROM slot_uploads").fetchall()
         merged = 0
         for row in rows:
+            updates = [name for name in columns if name != "key"]
+            update_sql = ", ".join(f"{name} = excluded.{name}" for name in updates)
+            freshness = (
+                " WHERE COALESCE(excluded.updated_at, '') > COALESCE(slot_uploads.updated_at, '')"
+                if "updated_at" in columns
+                else ""
+            )
             lcon.execute(
                 f"""
-                INSERT INTO slot_uploads ({COLUMNS})
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(key) DO UPDATE SET
-                    run_date = excluded.run_date,
-                    slot = excluded.slot,
-                    publish_at_utc = excluded.publish_at_utc,
-                    youtube_id = excluded.youtube_id,
-                    title = excluded.title,
-                    status = excluded.status,
-                    created_at = excluded.created_at,
-                    updated_at = excluded.updated_at,
-                    error = excluded.error
+                INSERT INTO slot_uploads ({column_sql})
+                VALUES ({", ".join("?" for _ in columns)})
+                ON CONFLICT(key) DO UPDATE SET {update_sql}{freshness}
                 """,
                 row,
             )

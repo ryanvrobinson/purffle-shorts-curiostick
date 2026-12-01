@@ -62,6 +62,8 @@ CREATE TABLE IF NOT EXISTS slot_uploads (
     slot INTEGER NOT NULL,           -- 1 = 09:00, 2 = 14:00, 3 = 19:00 IST
     publish_at_utc TEXT NOT NULL,    -- RFC3339 UTC timestamp the video goes public
     youtube_id TEXT,                 -- YouTube video ID once scheduled/uploaded
+    video_id INTEGER,                -- local video record ID used for cross-run recovery
+    instagram_state TEXT,            -- secret-free Instagram container state for this slot
     title TEXT,
     status TEXT NOT NULL,            -- scheduled | queued | failed | skipped
     created_at TEXT NOT NULL,
@@ -110,6 +112,10 @@ VIDEO_COLUMNS = {
     "research_json": "TEXT",
     "review_json": "TEXT",
 }
+SLOT_UPLOAD_COLUMNS = {
+    "video_id": "INTEGER",
+    "instagram_state": "TEXT",
+}
 
 
 def now_iso() -> str:
@@ -131,6 +137,10 @@ class History:
             for col, kind in (("series_id", "TEXT"), ("episode_number", "INTEGER")):
                 if col not in have_ideas:
                     c.execute(f"ALTER TABLE ideas ADD COLUMN {col} {kind}")
+            have_slots = {r["name"] for r in c.execute("PRAGMA table_info(slot_uploads)")}
+            for col, kind in SLOT_UPLOAD_COLUMNS.items():
+                if col not in have_slots:
+                    c.execute(f"ALTER TABLE slot_uploads ADD COLUMN {col} {kind}")
 
     @contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
@@ -309,23 +319,47 @@ class History:
 
     def record_slot(self, key: str, run_date: str, slot: int, publish_at_utc: str,
                     status: str, youtube_id: str | None = None, title: str | None = None,
-                    error: str | None = None) -> None:
+                    error: str | None = None, video_id: int | None = None) -> None:
         """Insert or refresh a slot record. `status` is one of scheduled/queued/failed/skipped."""
         now = now_iso()
         existing = self.get_slot(key)
         if existing:
             self._exec(
                 "UPDATE slot_uploads SET status = ?, updated_at = ?, youtube_id = ?, "
-                "title = ?, error = ? WHERE key = ?",
-                (status, now, youtube_id, title, error, key),
+                "video_id = COALESCE(?, video_id), title = ?, error = ? WHERE key = ?",
+                (status, now, youtube_id, video_id, title, error, key),
             )
             return
         self._exec(
             "INSERT INTO slot_uploads "
-            "(key, run_date, slot, publish_at_utc, status, created_at, youtube_id, title, error) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (key, run_date, slot, publish_at_utc, status, now, youtube_id, title, error),
+            "(key, run_date, slot, publish_at_utc, status, created_at, youtube_id, video_id, title, error) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (key, run_date, slot, publish_at_utc, status, now, youtube_id, video_id, title, error),
         )
+
+    def get_slot_instagram_state(self, key: str) -> dict | None:
+        row = self.get_slot(key)
+        if not row or not row.get("instagram_state"):
+            return None
+        try:
+            state = json.loads(row["instagram_state"])
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Instagram state for slot {key} is invalid.") from exc
+        if not isinstance(state, dict):
+            raise ValueError(f"Instagram state for slot {key} is invalid.")
+        return state
+
+    def save_slot_instagram_state(self, key: str, state: dict) -> None:
+        """Persist only non-secret container metadata for cross-run Instagram recovery."""
+        encoded = json.dumps(state, ensure_ascii=True, separators=(",", ":"))
+        updated_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        with self._db() as c:
+            cursor = c.execute(
+                "UPDATE slot_uploads SET instagram_state = ?, updated_at = ? WHERE key = ?",
+                (encoded, updated_at, key),
+            )
+            if cursor.rowcount == 0:
+                raise ValueError(f"Cannot save Instagram state for unknown slot {key}.")
 
     def list_slots_for_date(self, run_date: str) -> list[dict]:
         return self._all(

@@ -351,6 +351,19 @@ def _rgba(hex_color: str | None, alpha: int = 255) -> tuple[int, int, int, int]:
         return (0, 0, 0, alpha)
 
 
+def _flag_points(left: float, top: float, right: float, bottom: float, tip: float
+                 ) -> list[tuple[float, float]]:
+    middle = (top + bottom) / 2
+    return [
+        (left, top),
+        (right - tip, top),
+        (right, middle),
+        (right - tip, bottom),
+        (left, bottom),
+        (left + tip, middle),
+    ]
+
+
 def _brighten(hex_color: str | None, factor: float) -> str:
     """Multiply a colour's brightness (clamped), so an emphasised word can read brighter without
     leaving the palette. A factor of 1.0 returns the colour untouched; ``None`` stays ``None``."""
@@ -386,11 +399,13 @@ class PillowCaptions:
         self.band_h = int(self.H * 0.30) // 2 * 2
         cy = CENTER_Y.get(settings.caption_position, CENTER_Y["center"])
         self.band_y = int(self.H * cy - self.band_h / 2)
-        # Screen-safe margins: never wider than the frame minus a real margin on both sides.
-        self.max_w = max(120, int(self.W * (1.0 - 2.0 * self.design.safe_margin)))
+        # Leave room for the flag's padding and pointed ends inside the safe margins.
+        safe_width = int(self.W * (1.0 - 2.0 * self.design.safe_margin))
         self.max_size = int(settings.unit * self.design.size_ratio)
         self.base = settings.caption_fontsize or self.max_size
         self.min_size = max(12, int(settings.unit * self.design.min_size_ratio))
+        pad_x, tip = max(8, int(self.base * 0.30)), max(8, int(self.base * 0.22))
+        self.max_w = max(120, safe_width - 2 * (pad_x + tip))
         self.spacing = self.design.letter_spacing
         self.joiner = "" if settings.language.split("-")[0] in NO_SPACE_LANGS else " "
         self.joiner_w = self._tracked(self.joiner, load_font(self.font_path, 100, self.design.weight),
@@ -416,10 +431,9 @@ class PillowCaptions:
 
     def _scrim_alpha(self, size: int) -> int:
         """0 when no backing should be drawn, else the alpha of the charcoal scrim."""
-        mode = self.design.contrast
-        if mode == "never":
+        if self.design.contrast == "never":
             return 0
-        return max(0, min(200, self.design.scrim_alpha))
+        return max(232, min(255, self.design.scrim_alpha))
 
     def _layout(self, words: list[str], size: int, emphasis: set[int] | None = None):
         """Wrap a caption, reserving the enlarged emphasis word's own width so nothing collides.
@@ -479,8 +493,8 @@ class PillowCaptions:
         """The biggest size at which the caption fits ``max_lines`` balanced lines inside the margins."""
         size = self.base
         while size > self.min_size:
-            _, sw, _, widths, _, lines = self._layout(words, size, emphasis)
-            if len(lines) <= self.design.max_lines and max(widths) <= self.max_w:
+            _, _, _, _, reserve, lines = self._layout(words, size, emphasis)
+            if len(lines) <= self.design.max_lines and max(reserve, default=0) <= self.max_w:
                 break
             size = max(self.min_size, int(size * 0.9))
         return size
@@ -511,20 +525,30 @@ class PillowCaptions:
 
     def _draw_scrim(self, img: Image.Image, lines, advance, space: float, size: int, y: float,
                     line_h: int, gap: int, alpha: int) -> None:
-        """A soft charcoal plate behind the words: only drawn when it is needed for readability."""
-        pad_x, pad_y = int(size * self.design.scrim_pad), int(size * self.design.scrim_pad * 0.8)
+        """Draw a black flag behind the words, sized to their actual wrapped layout."""
+        pad_x, pad_y = max(8, int(size * 0.30)), max(6, int(size * 0.18))
+        tip = max(8, int(size * 0.22))
         top = max(0.0, y - pad_y)
         bottom = min(float(self.band_h), y + len(lines) * line_h + (len(lines) - 1) * gap + pad_y)
         left, right = float(self.W), 0.0
         for idxs, _ in lines:
             line_w = sum(advance[i] for i in idxs) + space * max(0, len(idxs) - 1)
-            left = min(left, (self.W - line_w) / 2)
-            right = max(right, (self.W + line_w) / 2)
-        left, right = max(0.0, left - pad_x), min(float(self.W), right + pad_x)
+            line_x = self._line_x(line_w)
+            left = min(left, line_x)
+            right = max(right, line_x + line_w)
+        safe = int(self.W * self.design.safe_margin)
+        left = max(float(safe), left - pad_x - tip)
+        right = min(float(self.W - safe), right + pad_x + tip)
+        if right <= left or bottom <= top:
+            return
+
         plate = Image.new("RGBA", img.size, (0, 0, 0, 0))
-        ImageDraw.Draw(plate).rounded_rectangle((left, top, right, bottom),
-                                               radius=int(size * self.design.box_radius * 1.2),
-                                               fill=_rgba(self.design.scrim, alpha))
+        ImageDraw.Draw(plate).polygon(
+            _flag_points(left, top, right, bottom, tip),
+            fill=_rgba(self.design.scrim, alpha),
+            outline=_rgba("#E8FF00"),
+            width=max(2, int(size * 0.018)),
+        )
         img.alpha_composite(plate)
 
     def render(self, words: list[str], active: int | None, size: int, scale: float = 1.0,
@@ -837,7 +861,8 @@ def _ass_escape(t: str) -> str:
 def write_ass(settings: Settings, style: CapStyle, family: str, chunks: list[Chunk], total: float, dest: Path, *,
               hook: str = "", hook_until: float = 0.0, cta: str = "", cta_from: float = 0.0,
               watermark: str = "", hook_y: float = 0.15, cta_y: float = 0.30,
-              labels: dict[str, str] | None = None, design: CaptionDesign | None = None) -> Path:
+              labels: dict[str, str] | None = None, design: CaptionDesign | None = None,
+              font_path: Path | None = None) -> Path:
     """The libass twin of :class:`PillowCaptions`, for scripts Pillow cannot shape (raqm missing).
 
     It reads the same :class:`CaptionDesign`, so colours, safe margins, letter spacing and the exit
@@ -848,6 +873,10 @@ def write_ass(settings: Settings, style: CapStyle, family: str, chunks: list[Chu
     U = settings.unit
     d = design or design_from_settings(settings, style)
     size = settings.caption_fontsize or int(U * d.size_ratio)
+    if font_path is None:
+        font_path, _ = resolve_font(settings, d.font if d.font in FONT_SOURCES else style.font,
+                                    bold=d.bold or style.font == "anton")
+    caption_layout = PillowCaptions(settings, style, font_path, labels, design=d)
     outline = max(2, int(size * (style.stroke_ratio or 0.06) * d.stroke_scale))
     margin = int(W * d.safe_margin)
     spacing = int(round(d.letter_spacing * size))
@@ -895,8 +924,9 @@ def write_ass(settings: Settings, style: CapStyle, family: str, chunks: list[Chu
             tag_c = _ass_color(SPEAKER_B["tag"] if b else SPEAKER_A_TAG)
             lines.append(f"Dialogue: 1,{_ass_time(chunk.start)},{_ass_time(chunk.end)},Cap,,0,0,0,,"
                          f"{{\\pos({W // 2},{int(cy - size * 1.3)})\\fs{int(U * 0.036)}\\c{tag_c}}}{_ass_escape(tag)}")
-        words = [_ass_escape(display_word(w.text, settings.caption_uppercase)) for w in chunk.words]
-        em = set(emphasis_rules.emphasised(words, d.emphasis_mode, d.emphasis_max))
+        display_words = [display_word(w.text, settings.caption_uppercase) for w in chunk.words]
+        words = [_ass_escape(word) for word in display_words]
+        em = set(emphasis_rules.emphasised(display_words, d.emphasis_mode, d.emphasis_max))
         states = list(range(len(words))) if (style.active or style.spoken) else [None]
         last_k = states[-1] if states else None
         for k in states:
@@ -904,8 +934,40 @@ def write_ass(settings: Settings, style: CapStyle, family: str, chunks: list[Chu
             end = chunk.end if k is None or k + 1 >= len(words) else chunk.words[k + 1].start
             if end - start < 0.01:
                 continue
+            _font, _stroke, space, widths, reserve, wrapped = caption_layout._layout(display_words, size, em)
+            advance = [(reserve[i] if (i in em or i == k) else widths[i]) for i in range(len(words))]
+            wrapped = caption_layout._balance(wrapped, advance, space)
+            line_starts = {idxs[0] for idxs, _ in wrapped[1:]}
+            line_widths = [
+                sum(advance[i] for i in idxs) + space * max(0, len(idxs) - 1)
+                for idxs, _ in wrapped
+            ]
+            line_h = int(size * d.line_height)
+            gap = int(size * d.line_gap)
+            text_h = len(wrapped) * line_h + (len(wrapped) - 1) * gap
+            text_top = cy - text_h / 2
+            pad_x, pad_y = max(8, int(size * 0.30)), max(6, int(size * 0.18))
+            tip = max(8, int(size * 0.22))
+            if line_widths and d.contrast != "never":
+                text_left = min(caption_layout._line_x(width) for width in line_widths)
+                text_right = max(caption_layout._line_x(width) + width for width in line_widths)
+                left = max(margin, text_left - pad_x - tip)
+                right = min(W - margin, text_right + pad_x + tip)
+                points = _flag_points(left, text_top - pad_y, right, text_top + text_h + pad_y, tip)
+                drawing = "m " + " l ".join(f"{int(x)} {int(y)}" for x, y in points) + " c"
+                color = _ass_color(d.scrim)
+                border = _ass_color("#E8FF00")
+                lines.append(
+                    f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},Cap,,0,0,0,,"
+                    f"{{\\an7\\pos(0,0)\\p1\\1c{color}\\3c{border}\\bord{max(2, int(size * 0.018))}"
+                    f"\\shad0}}{drawing}{{\\p0}}"
+                )
             parts = []
             for i, w in enumerate(words):
+                if i in line_starts:
+                    parts.append(r"\N")
+                elif i:
+                    parts.append(joiner)
                 if i in em:
                     parts.append(f"{{\\c{em_c}\\fscx{em_big}\\fscy{em_big}}}{w}{{\\r}}")
                 elif k is not None and i == k and active_c:
@@ -918,8 +980,14 @@ def write_ass(settings: Settings, style: CapStyle, family: str, chunks: list[Chu
                    if style.pop and not d.reduced and k in (0, None) else "")
             blur = "{\\blur6}" if style.glow else ""
             fade = f"{{\\fad(0,{em_ms})}}" if exit_ms and k == last_k else ""
+            if d.align == "left":
+                anchor_x = int((W - caption_layout.max_w) / 2)
+            elif d.align == "right":
+                anchor_x = int((W + caption_layout.max_w) / 2)
+            else:
+                anchor_x = W // 2
             lines.append(f"Dialogue: 1,{_ass_time(start)},{_ass_time(end)},Cap,,0,0,0,,"
-                         f"{{\\pos({W // 2},{cy})}}{blur}{pop}{fade}{joiner.join(parts)}")
+                         f"{{\\an{align}\\pos({anchor_x},{cy})}}{blur}{pop}{fade}{''.join(parts)}")
     if hook:
         lines.append(f"Dialogue: 2,{_ass_time(0)},{_ass_time(hook_until)},Hook,,0,0,0,,{{\\fad(150,300)}}"
                      f"{_ass_escape(hook.upper())}")
@@ -1199,21 +1267,63 @@ def post_card_png(settings: Settings, font_path: Path | None, community: str, us
 
 # ------------------------------------------------------------------------------------------ subscribe end card
 def _draw_bell(d: ImageDraw.ImageDraw, cx: int, cy: int, size: int, fill) -> None:
-    """A small, restrained bell icon centered at (cx, cy). Drawn with primitives so
-    it never depends on an emoji-capable font."""
-    r = size * 0.28
-    # bell bowl
-    d.ellipse((cx - r, cy - r * 0.5, cx + r, cy + r * 0.5), outline=fill, width=max(2, int(size * 0.05)))
-    # flared rim
-    rim = size * 0.10
-    d.arc((cx - r - rim, cy - r * 0.55, cx + r + rim, cy - r * 0.45), start=180, end=360, fill=fill,
-          width=max(2, int(size * 0.05)))
-    # top loop
-    loop = size * 0.16
-    d.arc((cx - loop, cy - r - loop, cx + loop, cy - r + loop * 0.4), start=0, end=180, fill=fill,
-          width=max(2, int(size * 0.05)))
-    # clapper
-    d.line((cx, cy + r * 0.45, cx, cy + r * 0.9), fill=fill, width=max(2, int(size * 0.05)))
+    """Draw a clear bell silhouette without depending on an emoji-capable font."""
+    r = size * 0.30
+    d.polygon(
+        [
+            (cx - r * 0.52, cy - r * 0.42),
+            (cx - r * 0.36, cy - r * 0.86),
+            (cx, cy - r * 1.04),
+            (cx + r * 0.36, cy - r * 0.86),
+            (cx + r * 0.52, cy - r * 0.42),
+            (cx + r * 0.70, cy + r * 0.27),
+            (cx + r * 0.95, cy + r * 0.48),
+            (cx - r * 0.95, cy + r * 0.48),
+            (cx - r * 0.70, cy + r * 0.27),
+        ],
+        fill=fill,
+    )
+    d.ellipse((cx - r * 0.20, cy + r * 0.52, cx + r * 0.20, cy + r * 0.82), fill=fill)
+    loop = r * 0.22
+    d.arc((cx - loop, cy - r * 1.34, cx + loop, cy - r * 0.80), start=180, end=360,
+          fill=fill, width=max(2, int(size * 0.06)))
+
+
+def _end_card_geometry(W: int, H: int, scale: float = 1.0) -> dict[str, tuple[int, ...] | int]:
+    safe = max(12, int(W * 0.08))
+    panel = (int(W * 0.54), int(H * 0.44), int(W * 0.90), int(H * 0.67))
+    mascot_size = max(8, int(min(W, H) * 0.09))
+    mascot_center = (int(W * 0.72), int(H * 0.535))
+    mascot_bounds = (
+        mascot_center[0] - int(mascot_size * 1.5),
+        mascot_center[1] - mascot_size,
+        mascot_center[0] + int(mascot_size * 1.5),
+        mascot_center[1] + int(mascot_size * 2.5),
+    )
+    pulse = max(0.94, min(1.08, scale))
+    button_w, button_h = int(W * 0.74 * pulse), int(H * 0.105 * pulse)
+    button_cy = int(H * 0.775)
+    button = (
+        (W - button_w) // 2,
+        button_cy - button_h // 2,
+        (W + button_w) // 2,
+        button_cy + button_h // 2,
+    )
+    return {
+        "safe": safe,
+        "brand_y": int(H * 0.12),
+        "accent_y": int(H * 0.19),
+        "tagline_top_y": int(H * 0.275),
+        "tagline_bottom_y": int(H * 0.35),
+        "tagline_bounds": (safe, int(H * 0.235), W - safe, int(H * 0.405)),
+        "panel": panel,
+        "mascot_center": mascot_center,
+        "mascot_size": mascot_size,
+        "mascot_bounds": mascot_bounds,
+        "button": button,
+        "footer_y": int(H * 0.905),
+        "footer_bounds": (safe, int(H * 0.875), W - safe, int(H * 0.935)),
+    }
 
 
 def _end_card_frame(
@@ -1226,72 +1336,104 @@ def _end_card_frame(
     glow: bool,
     bell: bool,
 ) -> Path:
-    """One end-card state: a retro pixel-art subscribe end card, full frame so it
-    composites cleanly over the footage. Uses pixel-esthetic typography, a
-    thinking stickman mascot, and small animated particle stars."""
+    """Render one state of the mobile-safe CurioStick subscribe end card."""
     W, H = settings.width, settings.height
+    yellow = (232, 255, 0, 255)
+    red = (230, 33, 23, 255)
+    white = (255, 255, 255, 255)
+    black = (5, 6, 9, 255)
+    font_name = str(font_path) if font_path else None
+    geometry = _end_card_geometry(W, H, scale)
+    safe = int(geometry["safe"])
+    panel = geometry["panel"]
+    mascot_x, mascot_y = geometry["mascot_center"]
+    ms = int(geometry["mascot_size"])
+    button = geometry["button"]
 
-    # --- dark pixel-art background ---
-    img = Image.new("RGBA", (W, H), (10, 10, 14, 255))  # very dark near-black
-
-    # --- pixel-art title: CURIOSTICK ---
-    title_font_size = int(min(W, H) * 0.15)
-    title_font = load_font(str(font_path) if font_path else None, title_font_size)
-    title_text = "CURIOSTICK"
-    title_w = int(title_font.getlength(title_text))
-    title_x = (W - title_w) // 2
-    title_y = int(H * 0.15)
-    ascent, descent = title_font.getmetrics()
+    img = Image.new("RGBA", (W, H), black)
     bd = ImageDraw.Draw(img)
-    bd.text((title_x, title_y), title_text, font=title_font, fill=(233, 255, 0, 255))  # CurioStick yellow
 
-    # --- middle text: CURIOUS FOR MORE / MIND-BLOWING FACTS? ---
-    middle_font_size = int(min(W, H) * 0.08)
-    middle_font = load_font(str(font_path) if font_path else None, middle_font_size)
-    middle_text1 = "CURIOUS FOR MORE"
-    middle_text2 = "MIND-BLOWING FACTS?"
-    m1_w = int(middle_font.getlength(middle_text1))
-    m2_w = int(middle_font.getlength(middle_text2))
-    m1_x = (W - max(m1_w, m2_w)) // 2
-    m2_x = (W - max(m1_w, m2_w)) // 2
-    m1_y = int(H * 0.45)
-    m2_y = int(H * 0.55)
-    bd.text((m1_x, m1_y), middle_text1, font=middle_font, fill=(233, 255, 0, 255))  # CurioStick yellow
-    bd.text((m2_x, m2_y), middle_text2, font=middle_font, fill=(255, 255, 255, 255))  # White
+    def fitted_font(text: str, target: int, max_width: int) -> ImageFont.FreeTypeFont:
+        font_size = max(8, target)
+        while font_size > 8:
+            candidate = load_font(font_name, font_size, 900)
+            if candidate.getlength(text) <= max_width:
+                return candidate
+            font_size = max(8, int(font_size * 0.92))
+        return load_font(font_name, font_size, 900)
 
-    # --- bottom text: SUBSCRIBE FOR MORE ---
-    bottom_font_size = int(min(W, H) * 0.07)
-    bottom_font = load_font(str(font_path) if font_path else None, bottom_font_size)
-    bottom_text = "SUBSCRIBE FOR MORE"
-    b_w = int(bottom_font.getlength(bottom_text))
-    b_x = (W - b_w) // 2
-    b_y = int(H * 0.75)
-    bd.text((b_x, b_y), bottom_text, font=bottom_font, fill=(233, 255, 0, 255))  # CurioStick yellow
+    title = "CURIOSTICK"
+    title_font = fitted_font(title, int(W * 0.12), W - 2 * safe)
+    bd.text((W // 2, int(geometry["brand_y"])), title, font=title_font, anchor="mm", fill=yellow,
+            stroke_width=max(1, int(W * 0.002)), stroke_fill=black)
 
-    # --- pixel-art stickman mascot ---
-    mascot_x = int(W * 0.85)
-    mascot_y = int(H * 0.50)
-    ms = int(min(W, H) * 0.08)  # mascot size
-    # Head
-    bd.ellipse((mascot_x - ms, mascot_y - ms, mascot_x + ms, mascot_y + ms), fill=(233, 255, 0, 255))
-    # Body
-    bd.rectangle((mascot_x - ms//2, mascot_y, mascot_x + ms//2, mascot_y + ms*1.5), fill=(233, 255, 0, 255))
-    # Arms
-    bd.rectangle((mascot_x - ms//2 - ms, mascot_y + ms//2, mascot_x - ms//2, mascot_y + ms//2 + ms), fill=(233, 255, 0, 255))
-    bd.rectangle((mascot_x + ms//2, mascot_y + ms//2, mascot_x + ms//2 + ms, mascot_y + ms//2 + ms), fill=(233, 255, 0, 255))
-    # Legs
-    bd.rectangle((mascot_x - ms//4 - ms, mascot_y + ms*1.5, mascot_x - ms//4, mascot_y + ms*2.5), fill=(233, 255, 0, 255))
-    bd.rectangle((mascot_x + ms//4, mascot_y + ms*1.5, mascot_x + ms//4 + ms, mascot_y + ms*2.5), fill=(233, 255, 0, 255))
+    accent_y = int(geometry["accent_y"])
+    bd.rounded_rectangle((safe, accent_y, W - safe, accent_y + max(2, int(W * 0.004))),
+                         radius=max(1, int(W * 0.003)), fill=red)
+    accent_w = int(W * 0.16)
+    bd.rectangle((W // 2 - accent_w // 2, accent_y, W // 2 + accent_w // 2,
+                  accent_y + max(3, int(W * 0.008))), fill=yellow)
 
-    # --- pixel stars/particles ---
-    import random
-    random.seed(42)  # deterministic star field
-    for _ in range(20):
-        sx = random.randint(0, W)
-        sy = random.randint(0, H)
-        s_size = random.randint(1, 3)
-        s_alpha = random.randint(100, 255)
-        bd.ellipse((sx - s_size, sy - s_size, sx + s_size, sy + s_size), fill=(255, 255, 255, s_alpha))
+    tagline_top = "MORE MIND-BLOWING"
+    tagline_top_font = fitted_font(tagline_top, int(W * 0.064), W - 2 * safe)
+    bd.text((W // 2, int(geometry["tagline_top_y"])), tagline_top, font=tagline_top_font, anchor="mm",
+            fill=white)
+    tagline_bottom = "FACTS"
+    tagline_bottom_font = fitted_font(tagline_bottom, int(W * 0.095), W - 2 * safe)
+    bd.text((W // 2, int(geometry["tagline_bottom_y"])), tagline_bottom, font=tagline_bottom_font,
+            anchor="mm", fill=yellow)
+
+    panel_radius = max(6, int(W * 0.025))
+    panel_border = max(2, int(W * 0.005))
+    bd.rounded_rectangle(panel, radius=panel_radius, fill=(14, 15, 20, 255), outline=red,
+                         width=panel_border)
+    panel_l, panel_t, panel_r, panel_b = panel
+    pixel = max(3, int(ms * 0.13))
+    for px, py in ((0.15, 0.22), (0.82, 0.30), (0.22, 0.76), (0.78, 0.79)):
+        sx, sy = int(panel_l + (panel_r - panel_l) * px), int(panel_t + (panel_b - panel_t) * py)
+        bd.rectangle((sx, sy, sx + pixel, sy + pixel), fill=yellow)
+
+    # Keep the existing CurioStick pixel stickman silhouette and yellow treatment.
+    bd.ellipse((mascot_x - ms, mascot_y - ms, mascot_x + ms, mascot_y + ms), fill=yellow)
+    bd.rectangle((mascot_x - ms // 2, mascot_y, mascot_x + ms // 2, mascot_y + ms * 1.5), fill=yellow)
+    bd.rectangle((mascot_x - ms // 2 - ms, mascot_y + ms // 2,
+                  mascot_x - ms // 2, mascot_y + ms // 2 + ms), fill=yellow)
+    bd.rectangle((mascot_x + ms // 2, mascot_y + ms // 2,
+                  mascot_x + ms // 2 + ms, mascot_y + ms // 2 + ms), fill=yellow)
+    bd.rectangle((mascot_x - ms // 4 - ms, mascot_y + ms * 1.5,
+                  mascot_x - ms // 4, mascot_y + ms * 2.5), fill=yellow)
+    bd.rectangle((mascot_x + ms // 4, mascot_y + ms * 1.5,
+                  mascot_x + ms // 4 + ms, mascot_y + ms * 2.5), fill=yellow)
+
+    left, top, right, bottom = button
+    radius = max(8, int((bottom - top) * 0.28))
+    if glow:
+        bd.rounded_rectangle((left - 7, top - 7, right + 7, bottom + 7), radius=radius + 7,
+                             outline=(232, 255, 0, 110), width=max(2, int(W * 0.009)))
+    bd.rounded_rectangle((left + 5, top + 8, right + 5, bottom + 8), radius=radius, fill=(0, 0, 0, 210))
+    bd.rounded_rectangle((left, top, right, bottom), radius=radius, fill=red, outline=yellow,
+                         width=max(3, int(W * 0.006)))
+
+    subscribe = END_CARD_TEXT.partition(" FOR MORE")[0] or "SUBSCRIBE"
+    bell_size = int((bottom - top) * 0.38)
+    bell_cx = right - int((right - left) * 0.13)
+    text_center_x = (left + bell_cx - bell_size // 2) // 2 if bell else (left + right) // 2
+    available = int((right - left) * (0.68 if bell else 0.82))
+    subscribe_font = fitted_font(subscribe, int(W * 0.092), available)
+    bd.text((text_center_x, (top + bottom) // 2), subscribe, font=subscribe_font, anchor="mm", fill=white)
+    if bell:
+        _draw_bell(bd, bell_cx, (top + bottom) // 2, bell_size, white)
+
+    footer = "FOR MORE MIND-BLOWING FACTS"
+    footer_font = fitted_font(footer, int(W * 0.038), W - 2 * safe)
+    bd.text((W // 2, int(geometry["footer_y"])), footer, font=footer_font, anchor="mm", fill=white)
+    footer_line_y = int(H * 0.94)
+    bd.line((safe, footer_line_y, W - safe, footer_line_y), fill=(232, 255, 0, 160),
+            width=max(1, int(W * 0.002)))
+
+    if alpha < 255:
+        opacity = max(0, min(255, int(alpha)))
+        img.putalpha(img.getchannel("A").point(lambda value: value * opacity // 255))
 
     dest = work / name
     img.save(dest, compress_level=1)
@@ -1305,10 +1447,6 @@ def build_end_card(settings: Settings, font_path: Path | None, total: float, wor
     built. The card plays inside ``[start, start + duration]`` which lies within
     ``[0, total]`` so it never extends the video past its total duration.
     """
-    try:
-        from PIL import ImageFilter  # noqa: F401 (used in _end_card_frame)
-    except Exception:
-        return None
     work.mkdir(parents=True, exist_ok=True)
     dur = END_CARD_SECONDS
     start = max(0.0, total - dur)
@@ -1417,7 +1555,8 @@ def build_overlays(settings: Settings, chunks: list[Chunk], total: float, hook_t
         ass = write_ass(settings, style, family, chunks, total, work / "captions.ass",
                         hook=hook_text if hook_until else "", hook_until=hook_until,
                         cta=cta_text, cta_from=cta_from, watermark=settings.watermark_text,
-                        hook_y=hook_y, cta_y=0.10 if chat else 0.30, labels=labels, design=design)
+                        hook_y=hook_y, cta_y=0.10 if chat else 0.30, labels=labels, design=design,
+                        font_path=font_path)
         log.info("Captions: libass renderer (%s, font %s)", settings.language, family)
         return OverlayPlan("ass", ass=ass, fonts_dir=fonts, chat=chat_plan, card=card_plan,
                            card_until=card_until if card_plan else 0.0)

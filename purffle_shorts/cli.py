@@ -575,6 +575,7 @@ def cmd_daily(args, s: Settings) -> int:
         automation = SlotAutomation(
             s, slot=args.slot, run_date=args.date,
             dry_run=not args.publish, skip_quality=args.skip_quality,
+            publish_instagram=args.instagram,
         )
         result = automation.run_slot()
         label = SLOT_LABELS[args.slot]
@@ -587,6 +588,11 @@ def cmd_daily(args, s: Settings) -> int:
             print(f"  Skipped: {result.skip_reason}")
         if result.uploaded:
             print(f"  Scheduled on YouTube: https://youtube.com/shorts/{result.youtube_id}")
+        if result.instagram_published:
+            print("  Published to Instagram Reels")
+        if result.instagram_error:
+            print(f"  Instagram Reels error: {result.instagram_error}")
+            return 1
         if result.error:
             print(f"  Error: {result.error}")
             return 1
@@ -703,7 +709,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     ig = sub.add_parser("instagram", help="Instagram Reels integration")
     ig_sub = ig.add_subparsers(dest="instagram_command", required=True)
-    ig_doctor = ig_sub.add_parser("doctor", help="verify Meta account, permissions, token, and R2 (read-only)")
+    ig_doctor = ig_sub.add_parser(
+        "doctor", help="verify Meta account, permissions, token, and selected video host (read-only)"
+    )
     ig_doctor.add_argument("--env-file")
     ig_doctor.set_defaults(func=cmd_instagram_doctor)
 

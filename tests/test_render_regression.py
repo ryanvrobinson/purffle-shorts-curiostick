@@ -65,8 +65,9 @@ def test_render_video_keeps_scene_timing_av_sync_and_overlays(settings, tmp_path
     assert cta_yellow > 200
 
     endcard_frame = Image.open(_frame(video, 4.2, tmp_path / "endcard.png")).convert("RGB")
-    dark_button = _count(endcard_frame, (54, 326, 307, 417), lambda p: max(p) < 40)
-    assert dark_button > 8000
+    red_button = _count(endcard_frame, (40, 458, 320, 535),
+                        lambda p: p[0] > 180 and p[1] < 100 and p[2] < 100)
+    assert red_button > 8000
 
 
 def _settings(settings, tmp_path):

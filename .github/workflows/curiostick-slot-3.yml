@@ -11,6 +11,14 @@ on:
         description: "Actually schedule the video on YouTube (default: dry run, nothing is published)"
         type: boolean
         default: false
+      instagram:
+        description: "Publish this slot to Instagram Reels (default: disabled)"
+        type: boolean
+        default: false
+      date:
+        description: "IST date for this slot; set the original date when retrying a prior run"
+        type: string
+        default: ""
 
 concurrency:
   group: curiostick-slot-3
@@ -25,6 +33,7 @@ jobs:
     timeout-minutes: 60
     env:
       SLOT: "3"
+      RUN_DATE_OVERRIDE: ${{ inputs.date }}
       # ── LLM — NVIDIA (Nemotron, OpenAI-compatible) ──
       LLM_PROVIDER: "nvidia"
       NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
@@ -64,11 +73,16 @@ jobs:
       UPLOAD: "true"
       GOOGLE_CLIENT_SECRETS_FILE: "credentials.json"
       YT_TOKEN_FILE: "token.json"
-      # ── Instagram Reels (optional, opt-in) ──
-      INSTAGRAM_ENABLED: "false"           # set to "true" to opt-in per-run
+      # ── Instagram Reels (optional, opt-in; disabled until a test Reel is verified) ──
+      INSTAGRAM_ENABLED: ${{ vars.INSTAGRAM_ENABLED || 'false' }}
+      INSTAGRAM_VIDEO_HOST: ${{ vars.INSTAGRAM_VIDEO_HOST || 'cloudinary' }}
+      INSTAGRAM_EXPECTED_USERNAME: ${{ vars.INSTAGRAM_EXPECTED_USERNAME || 'curiostickfacts' }}
       INSTAGRAM_APP_ID: ${{ secrets.INSTAGRAM_APP_ID }}
       INSTAGRAM_APP_SECRET: ${{ secrets.INSTAGRAM_APP_SECRET }}
       INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+      CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
+      CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
+      CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
       # R2 Cloudflare credentials for Reels video hosting
       R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
       R2_BUCKET: ${{ secrets.R2_BUCKET }}
@@ -112,10 +126,11 @@ jobs:
 
       - name: Generate, quality-check and schedule Short for slot ${{ env.SLOT }}
         run: |
-          RUN_DATE=$(TZ=Asia/Kolkata date +%F)
+          RUN_DATE="$RUN_DATE_OVERRIDE"
+          if [ -z "$RUN_DATE" ]; then RUN_DATE=$(TZ=Asia/Kolkata date +%F); fi
           ARGS="--slot ${{ env.SLOT }} --date $RUN_DATE --verbose"
           if [ "${{ inputs.publish }}" = "true" ] || [ "${{ github.event_name }}" = "schedule" ]; then ARGS="$ARGS --publish"; fi
-          if [ "$INSTAGRAM_ENABLED" = "true" ]; then ARGS="$ARGS --instagram"; fi
+          if [ "$INSTAGRAM_ENABLED" = "true" ] || [ "${{ inputs.instagram }}" = "true" ]; then ARGS="$ARGS --instagram"; fi
           python -m purffle_shorts daily $ARGS
 
       - name: Record failure details (if run failed)

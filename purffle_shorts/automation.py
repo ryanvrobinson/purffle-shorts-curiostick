@@ -340,17 +340,15 @@ class DailyAutomation:
                 log.info("Skipping YouTube upload (skip_upload=%s, settings.upload=%s)",
                          self.skip_upload, self.settings.upload)
 
-            # Instagram Reels publishing is attempted only when explicitly enabled.
-            # YouTube must succeed first; Instagram is only attempted on success
-            if not result.ok:
+            if self.skip_instagram:
+                log.info("Instagram Reels disabled; pass --instagram to opt in")
+            elif not uploaded:
                 log.info("YouTube publish did not succeed; skipping Instagram Reels")
-            elif not self.settings.upload and not os.getenv("INSTAGRAM_ENABLED"):
-                log.info("Instagram Reels disabled by default (set INSTAGRAM_ENABLED=1 to opt-in)")
             else:
-                log.info("Attempting Instagram Reels publish (opt-in via INSTAGRAM_ENABLED)")
+                log.info("Attempting Instagram Reels publish (explicitly enabled)")
                 try:
                     from .instagram import InstagramError, publish_reel
-                    instagram_published = publish_reel(self.settings, result)
+                    instagram_published = bool(publish_reel(self.settings, result))
                     if instagram_published:
                         log.info("Instagram Reels publish successful")
                     else:
@@ -457,6 +455,8 @@ class SlotRunResult:
     quality_report: QualityReport | None = None
     uploaded: bool = False
     youtube_id: str | None = None
+    instagram_published: bool = False
+    instagram_error: str = ""
     skipped: bool = False
     skip_reason: str = ""
     dry_run: bool = False
@@ -474,7 +474,7 @@ class SlotAutomation:
     def __init__(self, settings: Settings, slot: int, run_date: str | None = None,
                  dry_run: bool = False, skip_quality: bool = False,
                  studio: Studio | None = None, history: History | None = None,
-                 recover: bool = True):
+                 recover: bool = True, publish_instagram: bool = False):
         if slot not in SLOT_TIMES:
             raise ConfigError(f"Invalid slot {slot}: choose 1 (09:00 IST), 2 (14:00 IST) or 3 (19:00 IST)")
         self.s = settings.with_overrides(upload=False)
@@ -484,6 +484,7 @@ class SlotAutomation:
         self.dry_run = dry_run
         self.skip_quality = skip_quality
         self.recover = recover
+        self.publish_instagram = publish_instagram
         self.history = history or History(self.s.data_path / "history.db")
         self.studio = studio or Studio(self.s)
         self._failures_dir = self.s.data_path / "failures"
@@ -541,12 +542,101 @@ class SlotAutomation:
         self._write_summary(out)
         return out
 
+    def _publish_instagram(self, result: Result, publish_at: datetime) -> tuple[bool, str]:
+        if not self.publish_instagram or self.dry_run:
+            return False, ""
+        from .instagram import InstagramError, publish_reel
+
+        try:
+            outcome = publish_reel(
+                self.s,
+                result,
+                publish_at=publish_at,
+                state_key=self.key,
+                state_store=self.history,
+            )
+        except InstagramError as exc:
+            log.error("Instagram Reels publish failed for %s: %s", self.key, exc)
+            return False, str(exc)
+        if not outcome:
+            error = "Instagram publisher returned no confirmed publication."
+            log.error("%s", error)
+            return False, error
+        return True, ""
+
+    def _resume_instagram(self, existing: dict, publish_at: datetime) -> tuple[bool, str]:
+        from .instagram import InstagramError, publish_reel, resume_reel
+
+        state = self.history.get_slot_instagram_state(self.key)
+        try:
+            if state and state.get("container_id"):
+                outcome = resume_reel(
+                    self.s,
+                    state_key=self.key,
+                    state_store=self.history,
+                    publish_at=publish_at,
+                )
+            else:
+                record = self.history.get(existing["video_id"]) if existing.get("video_id") else None
+                video_path = Path(record["video_path"]) if record and record.get("video_path") else None
+                if video_path is None or not video_path.is_file():
+                    outcome = resume_reel(
+                        self.s,
+                        state_key=self.key,
+                        state_store=self.history,
+                        publish_at=publish_at,
+                    )
+                else:
+                    result = Result(
+                        ok=True,
+                        title=record.get("title", ""),
+                        folder=Path(record["folder"]) if record.get("folder") else None,
+                        video=video_path,
+                        status="scheduled",
+                        record_id=record["id"],
+                    )
+                    outcome = publish_reel(
+                        self.s,
+                        result,
+                        publish_at=publish_at,
+                        state_key=self.key,
+                        state_store=self.history,
+                    )
+        except InstagramError as exc:
+            log.error("Instagram Reels recovery failed for %s: %s", self.key, exc)
+            return False, str(exc)
+        if not outcome:
+            error = "Instagram publisher returned no confirmed publication."
+            log.error("%s", error)
+            return False, error
+        return True, ""
+
     def _run_slot(self, publish_at: datetime, publish_at_utc: str, now: datetime) -> SlotRunResult:
         # 1. Idempotency: this slot was already completed on YouTube.
         if self.history.is_slot_done(self.key):
             existing = self.history.get_slot(self.key)
             msg = f"Slot {self.slot} for {self.run_date} already scheduled (video {existing.get('youtube_id')})"
             log.info(msg)
+            existing_publish_at_utc = existing.get("publish_at_utc") or publish_at_utc
+            existing_publish_at = datetime.fromisoformat(
+                existing_publish_at_utc.replace("Z", "+00:00")
+            ).astimezone(publish_at.tzinfo)
+            if self.publish_instagram and not self.dry_run and existing:
+                instagram_published, instagram_error = self._resume_instagram(existing, existing_publish_at)
+                return SlotRunResult(
+                    ok=True,
+                    slot=self.slot,
+                    run_date=self.run_date,
+                    key=self.key,
+                    publish_at_utc=existing_publish_at_utc,
+                    publish_at_ist=existing_publish_at.isoformat(),
+                    uploaded=True,
+                    youtube_id=existing.get("youtube_id"),
+                    instagram_published=instagram_published,
+                    instagram_error=instagram_error,
+                    skipped=True,
+                    skip_reason=msg,
+                )
             return SlotRunResult(
                 ok=True, slot=self.slot, run_date=self.run_date, key=self.key,
                 publish_at_utc=publish_at_utc, publish_at_ist=publish_at.isoformat(),
@@ -670,13 +760,15 @@ class SlotAutomation:
         if status == "scheduled":
             self.history.record_slot(self.key, self.run_date, self.slot, publish_at_utc,
                                      "scheduled", youtube_id=rec.get("youtube_id"),
-                                     title=rec.get("title"))
+                                     title=rec.get("title"), video_id=result.record_id)
             log.info("Slot %s scheduled on YouTube: %s", self.slot, rec.get("youtube_id"))
+            instagram_published, instagram_error = self._publish_instagram(result, publish_at)
             return SlotRunResult(
                 ok=True, slot=self.slot, run_date=self.run_date, key=self.key,
                 publish_at_utc=publish_at_utc, publish_at_ist=publish_at.isoformat(),
                 video_result=result, quality_report=quality_report,
-                uploaded=True, youtube_id=rec.get("youtube_id"))
+                uploaded=True, youtube_id=rec.get("youtube_id"),
+                instagram_published=instagram_published, instagram_error=instagram_error)
         if status == "queued":
             error = "YouTube upload quota reached; slot not scheduled (not blindly retried)"
             log.warning(error)
@@ -713,11 +805,17 @@ class SlotAutomation:
                                                  recovery["youtube_id"])
             self.history.record_slot(self.key, self.run_date, self.slot, publish_at_utc,
                                      "scheduled", youtube_id=recovery["youtube_id"],
-                                     title=recovery.get("topic"))
+                                     title=recovery.get("topic"), video_id=recovery.get("video_id"))
+            instagram_published = False
+            instagram_error = ""
+            if self.publish_instagram and not self.dry_run:
+                existing = self.history.get_slot(self.key) or recovery
+                instagram_published, instagram_error = self._resume_instagram(existing, publish_at)
             return SlotRunResult(
                 ok=True, slot=self.slot, run_date=self.run_date, key=self.key,
                 publish_at_utc=publish_at_utc, publish_at_ist=publish_at.isoformat(),
                 uploaded=True, youtube_id=recovery["youtube_id"],
+                instagram_published=instagram_published, instagram_error=instagram_error,
                 skipped=True, skip_reason="already uploaded from earlier attempt")
 
         # Increment retry count; check if we've exhausted the budget.
@@ -780,13 +878,18 @@ class SlotAutomation:
                         self.history.record_slot(self.key, self.run_date, self.slot,
                                                  publish_at_utc, "scheduled",
                                                  youtube_id=rec2.get("youtube_id"),
-                                                 title=rec2.get("title"))
+                                                 title=rec2.get("title"),
+                                                 video_id=recovery["video_id"])
                         self.history.mark_recovery_completed(recovery_id, "retry-upload",
                                                              rec2.get("youtube_id"))
+                        instagram_published, instagram_error = self._publish_instagram(
+                            existing_result, publish_at)
                         return SlotRunResult(
                             ok=True, slot=self.slot, run_date=self.run_date, key=self.key,
                             publish_at_utc=publish_at_utc, publish_at_ist=publish_at.isoformat(),
-                            uploaded=True, youtube_id=rec2.get("youtube_id"))
+                            uploaded=True, youtube_id=rec2.get("youtube_id"),
+                            instagram_published=instagram_published,
+                            instagram_error=instagram_error)
                 # Dry run: recovery succeeded up to upload point
                 self.history.mark_recovery_completed(recovery_id, "retry-dry-run")
                 self.history.record_slot(self.key, self.run_date, self.slot, publish_at_utc,
@@ -851,6 +954,15 @@ class SlotAutomation:
         elif out.dry_run:
             uploaded += " — YouTube upload not attempted (dry run)"
         lines.append(uploaded)
+        if self.publish_instagram and not self.dry_run:
+            if out.instagram_published:
+                lines.append("- Instagram Reels: published")
+            elif out.instagram_error:
+                lines.append(f"- Instagram Reels: failed — {out.instagram_error}")
+            else:
+                lines.append("- Instagram Reels: not confirmed")
+        else:
+            lines.append("- Instagram Reels: disabled or not attempted")
         if out.quality_report is None:
             lines.append("- Quality gate: not run (--skip-quality)")
         else:

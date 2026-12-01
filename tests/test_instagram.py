@@ -1,10 +1,14 @@
+import hashlib
 import json
+from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 import pytest
 import requests
 
+from purffle_shorts.config import Settings
 from purffle_shorts.instagram import (
+    CloudinaryConfig,
     InstagramConfig,
     InstagramError,
     InstagramPublisher,
@@ -57,6 +61,8 @@ class FakeMetaSession:
         self.quota = {"data": [{"quota_usage": 1, "config": {"quota_total": 50, "quota_duration": 86400}}]}
         self.calls = []
         self.publish_calls = 0
+        self.publish_timestamps = []
+        self.clock = None
         self.debug_failures = 0
         self.publish_exception = None
 
@@ -76,6 +82,7 @@ class FakeMetaSession:
             return FakeResponse(self.quota)
         if path.endswith("/media_publish"):
             self.publish_calls += 1
+            self.publish_timestamps.append(self.clock() if self.clock else None)
             if self.publish_exception:
                 raise self.publish_exception
             if isinstance(self.publish, FakeResponse):
@@ -114,6 +121,26 @@ class FakeR2Client:
         return {"ContentLength": self.video_size}
 
 
+class FakeCloudinarySession(FakeMetaSession):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.uploads = []
+        self.upload_response_url = None
+
+    def post(self, url, *, data, files, timeout):
+        file_tuple = files["file"]
+        video_size = len(file_tuple[1].read())
+        self.video_size = video_size
+        self.uploads.append((url, data.copy(), timeout, video_size))
+        public_id = data["public_id"]
+        return FakeResponse({
+            "secure_url": self.upload_response_url or (
+                f"https://res.cloudinary.com/demo-cloud/video/upload/v1/{public_id}.mp4"
+            ),
+            "bytes": video_size,
+        })
+
+
 @pytest.fixture
 def configs():
     return (
@@ -134,6 +161,15 @@ def configs():
 
 
 @pytest.fixture
+def cloudinary_config():
+    return CloudinaryConfig(
+        cloud_name="demo-cloud",
+        api_key="cloudinary-key",
+        api_secret="cloudinary-secret",
+    )
+
+
+@pytest.fixture
 def video(tmp_path, monkeypatch):
     path = tmp_path / "approved-reel.mp4"
     path.write_bytes(b"mocked mp4 content")
@@ -147,7 +183,91 @@ def video(tmp_path, monkeypatch):
 def build_publisher(configs, session, s3, **kwargs):
     config, r2 = configs
     session.video_size = len(b"mocked mp4 content")
-    return InstagramPublisher(config, r2, session=session, s3_client=s3, sleep=lambda _delay: None, **kwargs)
+    sleep = kwargs.pop("sleep", lambda _delay: None)
+    return InstagramPublisher(config, r2, session=session, s3_client=s3, sleep=sleep, **kwargs)
+
+
+def build_cloudinary_publisher(configs, cloudinary_config, session, **kwargs):
+    config, r2 = configs
+    session.video_size = len(b"mocked mp4 content")
+    return InstagramPublisher(
+        config,
+        r2,
+        video_host="cloudinary",
+        cloudinary_config=cloudinary_config,
+        session=session,
+        sleep=lambda _delay: None,
+        **kwargs,
+    )
+
+
+def test_cloudinary_signed_upload_provides_public_https_reel_url(configs, cloudinary_config, video, tmp_path):
+    session = FakeCloudinarySession()
+    r2 = FakeR2Client(video.stat().st_size)
+    publisher = build_cloudinary_publisher(configs, cloudinary_config, session)
+
+    outcome = publisher.publish(None, Result(ok=True, title="Test Reel", folder=tmp_path, video=video))
+
+    assert outcome.ok
+    upload_url, data, timeout, size = session.uploads[0]
+    assert upload_url == "https://api.cloudinary.com/v1_1/demo-cloud/video/upload"
+    assert timeout == (15, 300)
+    assert size == video.stat().st_size
+    assert data["api_key"] == cloudinary_config.api_key
+    assert cloudinary_config.api_secret not in data.values()
+    signed = {key: value for key, value in data.items() if key not in {"api_key", "signature"}}
+    canonical = "&".join(f"{key}={signed[key]}" for key in sorted(signed))
+    expected_signature = hashlib.sha1(f"{canonical}{cloudinary_config.api_secret}".encode()).hexdigest()
+    assert data["signature"] == expected_signature
+    container_call = next(call for call in session.calls if call[1].endswith("/ig-id/media"))
+    assert container_call[3]["video_url"].startswith("https://res.cloudinary.com/")
+    assert r2.uploads == []
+
+
+def test_cloudinary_needs_no_r2_configuration(configs, cloudinary_config, video):
+    config, _ = configs
+    session = FakeCloudinarySession()
+    no_r2 = R2Config(None, None, None, None, None)
+    publisher = InstagramPublisher(
+        config,
+        no_r2,
+        video_host="cloudinary",
+        cloudinary_config=cloudinary_config,
+        session=session,
+        sleep=lambda _delay: None,
+    )
+
+    outcome = publisher.publish(None, Result(ok=True, video=video))
+
+    assert outcome.ok
+    assert session.uploads
+
+
+def test_cloudinary_rejects_non_https_delivery_url(configs, cloudinary_config, video):
+    session = FakeCloudinarySession()
+    session.upload_response_url = "http://res.cloudinary.com/demo/video.mp4"
+
+    with pytest.raises(InstagramError, match="Cloudinary secure URL must use HTTPS"):
+        build_cloudinary_publisher(configs, cloudinary_config, session).publish(
+            None, Result(ok=True, video=video)
+        )
+
+    assert not any(call[1].endswith("/ig-id/media") for call in session.calls)
+
+
+def test_cloudinary_errors_do_not_include_api_secret(configs, cloudinary_config, video, monkeypatch):
+    session = FakeCloudinarySession()
+
+    def rejected_upload(*args, **kwargs):
+        return FakeResponse({"error": {"message": cloudinary_config.api_secret}}, status_code=401)
+
+    monkeypatch.setattr(session, "post", rejected_upload)
+    with pytest.raises(InstagramError) as raised:
+        build_cloudinary_publisher(configs, cloudinary_config, session).publish(
+            None, Result(ok=True, video=video)
+        )
+
+    assert cloudinary_config.api_secret not in str(raised.value)
 
 
 def test_readiness_checks_token_permissions_account_page_and_r2(configs):
@@ -335,6 +455,82 @@ def test_interrupted_processing_resumes_existing_container(configs, video):
     assert len(s3.uploads) == 1
     assert not any(call[0] == "POST" and call[1].endswith("/ig-id/media") for call in resumed_session.calls)
     assert resumed_session.publish_calls == 1
+
+
+def test_scheduled_reel_waits_until_publish_time(configs, video):
+    session = FakeMetaSession()
+    s3 = FakeR2Client(video.stat().st_size)
+    clock = [1_900_000_000.0]
+    target = datetime.fromtimestamp(clock[0] + 120, timezone.utc)
+    session.clock = lambda: clock[0]
+
+    def advance(seconds):
+        clock[0] += seconds
+
+    publisher = build_publisher(
+        configs,
+        session,
+        s3,
+        wall_clock=lambda: clock[0],
+        sleep=advance,
+    )
+    outcome = publisher.publish(None, Result(ok=True, video=video), publish_at=target)
+
+    assert outcome.ok
+    assert session.publish_timestamps[0] >= target.timestamp()
+
+
+def test_scheduled_reel_never_waits_past_safe_action_budget(configs, video):
+    session = FakeMetaSession()
+    s3 = FakeR2Client(video.stat().st_size)
+    now = [1_900_000_000.0]
+    target = datetime.fromtimestamp(now[0] + 120, timezone.utc)
+    publisher = build_publisher(
+        configs,
+        session,
+        s3,
+        wall_clock=lambda: now[0],
+        max_schedule_wait=60,
+    )
+
+    with pytest.raises(InstagramError, match="retry at or after the target"):
+        publisher.publish(None, Result(ok=True, video=video), publish_at=target)
+
+    assert session.publish_calls == 0
+    state = json.loads(video.with_suffix(".mp4.instagram.json").read_text(encoding="utf-8"))
+    assert state["status"] == "ready"
+
+
+def test_persisted_container_recovers_without_reupload(configs, video, tmp_path):
+    from purffle_shorts.history import History
+
+    history = History(tmp_path / "history.db")
+    key = "2026-11-30-slot-1"
+    history.record_slot(key, "2026-11-30", 1, "2026-11-30T03:30:00Z", "scheduled")
+    first_session = FakeMetaSession(statuses=[{"status_code": "IN_PROGRESS"}])
+    s3 = FakeR2Client(video.stat().st_size)
+    first = build_publisher(
+        configs,
+        first_session,
+        s3,
+        processing_timeout=0,
+    )
+
+    with pytest.raises(InstagramError, match="processing timed out"):
+        first.publish(None, Result(ok=True, video=video), state_key=key, state_store=history)
+    assert history.get_slot_instagram_state(key)["status"] == "processing"
+
+    retry_session = FakeMetaSession(statuses=[{"status_code": "FINISHED"}])
+    resumed = build_publisher(configs, retry_session, s3).resume(
+        Settings(data_dir=str(tmp_path / "data")),
+        state_key=key,
+        state_store=history,
+    )
+
+    assert resumed.ok
+    assert s3.uploads and len(s3.uploads) == 1
+    assert not any(call[0] == "POST" and call[1].endswith("/ig-id/media") for call in retry_session.calls)
+    assert retry_session.publish_calls == 1
 
 
 def test_r2_upload_failure_is_reported_without_meta_container(configs, video):
