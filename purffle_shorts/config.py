@@ -258,7 +258,6 @@ class Settings:
     elevenlabs_api_key: str = ""
     pollinations_api_key: str = ""
     agnes_api_key: str = ""
-    agnes_image_model: str = "gpt-image-1"
     # --- Cloudflare R2 (for Reels video hosting) ------------------------------------
     r2_endpoint: str = ""           # e.g. https://account.r2.cloudflarestorage.com
     r2_bucket: str = ""             # existing bucket name

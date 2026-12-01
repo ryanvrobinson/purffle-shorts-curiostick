@@ -1280,7 +1280,7 @@ def _end_card_frame(
     bd.rectangle((mascot_x - ms//2 - ms, mascot_y + ms//2, mascot_x - ms//2, mascot_y + ms//2 + ms), fill=(233, 255, 0, 255))
     bd.rectangle((mascot_x + ms//2, mascot_y + ms//2, mascot_x + ms//2 + ms, mascot_y + ms//2 + ms), fill=(233, 255, 0, 255))
     # Legs
-    bd.rectangle((mascot_x - ms//4, mascot_y + ms*1.5, mascot_x - ms//4 - ms, mascot_y + ms*2.5), fill=(233, 255, 0, 255))
+    bd.rectangle((mascot_x - ms//4 - ms, mascot_y + ms*1.5, mascot_x - ms//4, mascot_y + ms*2.5), fill=(233, 255, 0, 255))
     bd.rectangle((mascot_x + ms//4, mascot_y + ms*1.5, mascot_x + ms//4 + ms, mascot_y + ms*2.5), fill=(233, 255, 0, 255))
 
     # --- pixel stars/particles ---

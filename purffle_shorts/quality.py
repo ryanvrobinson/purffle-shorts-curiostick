@@ -65,9 +65,14 @@ class QualityReport:
     @property
     def summary(self) -> str:
         """Human-readable summary of failures."""
-        failures = [c for c in self.checks if not c.passed]
-        if not failures:
+        failures = self.automated_failures
+        advisories = self.heuristic_advisories
+        if not failures and not advisories:
             return "All checks passed"
+        if not failures:
+            return "Automated checks passed; advisory: " + "; ".join(
+                f"{c.name}: {c.message}" for c in advisories
+            )
         return f"{len(failures)} check(s) failed: " + "; ".join(
             f"{c.name}: {c.message}" for c in failures
         )
@@ -84,7 +89,7 @@ class QualityReport:
     @property
     def heuristic_advisories(self) -> list[QualityCheck]:
         """Checks that are heuristic/advisory (not proof of a problem)."""
-        return [c for c in self.checks if c.method == "heuristic"]
+        return [c for c in self.checks if not c.passed and c.method == "heuristic"]
 
     def to_dict(self) -> dict:
         return {
@@ -106,7 +111,7 @@ class QualityReport:
 
 
 class QualityGate:
-    """Validates rendered videos against quality criteria."""
+    """Validate video output; publication requires audible audio and real visuals."""
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -139,7 +144,10 @@ class QualityGate:
 
         # 6. Missing audio / corrupted file (automated, part of streams)
         checks.append(self._check_audio_present(result.video))
-        checks.append(self._check_audio_audible(result.video))
+        audio_check = self._check_audio_audible(result.video)
+        if not self.settings.upload and not audio_check.passed:
+            audio_check.details["method"] = "heuristic"
+        checks.append(audio_check)
 
         # 7. Black-frame detection (automated)
         checks.append(self._check_black_frames(result.video))
@@ -154,7 +162,10 @@ class QualityGate:
         checks.append(self._check_caption_overflow(result))
 
         # 11. Missing / irrelevant scene visuals (automated)
-        checks.append(self._check_visuals_present(result))
+        visuals_check = self._check_visuals_present(result)
+        if not self.settings.upload and not visuals_check.passed:
+            visuals_check.details["method"] = "heuristic"
+        checks.append(visuals_check)
 
         # 12. Metadata file exists and is valid (automated)
         checks.append(self._check_metadata(result.folder))
@@ -373,6 +384,12 @@ class QualityGate:
             metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
             scenes = script.get("scenes") or []
             visuals = metadata.get("visuals") or []
+            if script.get("style") == "chat" and scenes:
+                return QualityCheck(
+                    "scene_visual_mapping", True,
+                    f"Chat interface covers all {len(scenes)} narration scene(s)",
+                    details={"method": "automated", "scene_count": len(scenes)},
+                )
             if not scenes or len(scenes) != len(visuals):
                 return QualityCheck(
                     "scene_visual_mapping", False,

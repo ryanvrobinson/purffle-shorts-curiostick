@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 
 from purffle_shorts.config import ASPECTS, Settings
-from purffle_shorts.quality import QualityGate
+from purffle_shorts.quality import QualityCheck, QualityGate
 
 
 class TestQualityGate:
@@ -104,6 +104,20 @@ Another caption
         hook = gate._check_hook(folder)
         assert not hook.passed and "generic" in hook.message
 
+    def test_chat_visual_mapping_uses_the_rendered_phone_interface(self, gate, tmp_path):
+        import json
+
+        folder = tmp_path / "chat"
+        folder.mkdir()
+        (folder / "script.json").write_text(json.dumps({
+            "style": "chat",
+            "scenes": [{"narration": "A message arrives.", "image_prompt": "phone screen"}] * 10,
+        }), encoding="utf-8")
+        (folder / "metadata.json").write_text(json.dumps({"visuals": []}), encoding="utf-8")
+
+        check = gate._check_scene_visual_mapping(folder)
+        assert check.passed and "Chat interface" in check.message
+
     @patch("purffle_shorts.quality.subprocess.run")
     def test_audio_quality_rejects_silence_and_accepts_audible_signal(self, mock_run, gate, mock_video):
         mock_run.return_value = SimpleNamespace(returncode=0, stderr="max_volume: -inf dB")
@@ -113,6 +127,44 @@ Another caption
         mock_run.return_value = SimpleNamespace(returncode=0, stderr="max_volume: -18.4 dB")
         audible = gate._check_audio_audible(mock_video)
         assert audible.passed and "signal detected" in audible.message
+
+    def test_render_only_advisories_do_not_weaken_publish_gate(self, settings, mock_video, mock_folder, monkeypatch):
+        check_names = (
+            "_check_file_exists", "_check_ffprobe_readable", "_check_streams", "_check_aspect_ratio",
+            "_check_duration", "_check_audio_present", "_check_black_frames", "_check_captions_exist",
+            "_check_caption_sync", "_check_caption_overflow", "_check_metadata", "_check_script_complete",
+            "_check_hook", "_check_scene_visual_mapping", "_check_research_verification", "_check_attribution",
+            "_check_render_status",
+        )
+
+        def fake_checks(gate):
+            for name in check_names:
+                monkeypatch.setattr(
+                    gate, name,
+                    lambda *_args, check_name=name: QualityCheck(check_name, True),
+                )
+            monkeypatch.setattr(
+                gate, "_check_audio_audible",
+                lambda *_args: QualityCheck("audio_audible", False, "silent"),
+            )
+            monkeypatch.setattr(
+                gate, "_check_visuals_present",
+                lambda *_args: QualityCheck("visuals_present", False, "generated visuals"),
+            )
+
+        result = SimpleNamespace(video=mock_video, folder=mock_folder, status="rendered")
+        preview_gate = QualityGate(settings.with_overrides(upload=False))
+        fake_checks(preview_gate)
+        preview = preview_gate.check(result)
+        assert preview.passed
+        assert {check.name for check in preview.heuristic_advisories} == {"audio_audible", "visuals_present"}
+        assert "Automated checks passed; advisory" in preview.summary
+
+        publish_gate = QualityGate(settings.with_overrides(upload=True))
+        fake_checks(publish_gate)
+        publish = publish_gate.check(result)
+        assert not publish.passed
+        assert {check.name for check in publish.automated_failures} == {"audio_audible", "visuals_present"}
 
     def test_check_file_exists_fail_missing(self, gate, mock_folder):
         """Test file exists check fails for missing file."""

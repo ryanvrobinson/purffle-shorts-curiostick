@@ -680,11 +680,11 @@ class Studio:
             if credits_lines:
                 (folder / "credits.txt").write_text("\n".join(credits_lines) + "\n", encoding="utf-8")
 
-            qc_report = QualityGate(s).check(Result(
+            qc_report = QualityGate(s.with_overrides(upload=upload)).check(Result(
                 ok=True, video=video, folder=folder, status="rendered"))
+            for adv in qc_report.heuristic_advisories:
+                log.info("QC advisory (%s): %s", adv.name, adv.message)
             if not qc_report.passed:
-                for adv in qc_report.heuristic_advisories:
-                    log.info("QC advisory (%s): %s", adv.name, adv.message)
                 raise RuntimeError(
                     f"Quality gate failed: {qc_report.summary}. "
                     f"Video cannot progress to publishing with unresolved automated failures.")

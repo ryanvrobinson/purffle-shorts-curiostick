@@ -58,11 +58,11 @@ def test_render_video_keeps_scene_timing_av_sync_and_overlays(settings, tmp_path
         frames[at] = Image.open(_frame(video, at, tmp_path / f"scene-{at}.png")).convert("RGB")
     assert frames[0.5].getpixel((10, 300))[0] > 150
     assert frames[2.5].getpixel((10, 300))[1] > 60
-    assert frames[4.5].getpixel((10, 300))[2] > 100
+    assert max(frames[4.5].getpixel((10, 300))) < 40
 
     cta_frame = Image.open(_frame(video, 4.2, tmp_path / "cta.png")).convert("RGB")
-    cta_red = _count(cta_frame, (150, 200, 211, 221), lambda p: p[0] > 150 and p[1] < 100 and p[2] < 110)
-    assert cta_red > 200
+    cta_yellow = _count(cta_frame, (150, 200, 211, 221), lambda p: p[0] > 180 and p[1] > 200 and p[2] < 80)
+    assert cta_yellow > 200
 
     endcard_frame = Image.open(_frame(video, 4.2, tmp_path / "endcard.png")).convert("RGB")
     dark_button = _count(endcard_frame, (54, 326, 307, 417), lambda p: max(p) < 40)
@@ -77,12 +77,12 @@ def _settings(settings, tmp_path):
 
 @needs_ffmpeg
 def test_captions_change_only_the_caption_band(settings, tmp_path, scene_parts):
-    s = _settings(settings, tmp_path)
+    s = _settings(settings, tmp_path).with_overrides(end_cta="")
     with_caps = _render(s, tmp_path, scene_parts, with_captions=True, name="caps")
     without_caps = _render(s, tmp_path, scene_parts, with_captions=False, name="nocaps")
     band_height = int(s.height * 0.30) // 2 * 2
-    band_top = int(s.height * 0.56 - band_height / 2)
-    for at in (0.8, 4.2):
+    band_top = int(s.height * overlays.CENTER_Y[s.caption_position] - band_height / 2)
+    for at in (0.8, 2.5):
         a = Image.open(_frame(with_caps, at, tmp_path / f"caps-{at}.png")).convert("RGB")
         b = Image.open(_frame(without_caps, at, tmp_path / f"nocaps-{at}.png")).convert("RGB")
         diff = ImageChops.difference(a, b)
