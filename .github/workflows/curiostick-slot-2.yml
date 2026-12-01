@@ -130,7 +130,7 @@ jobs:
           if [ -z "$RUN_DATE" ]; then RUN_DATE=$(TZ=Asia/Kolkata date +%F); fi
           ARGS="--slot ${{ env.SLOT }} --date $RUN_DATE --verbose"
           if [ "${{ inputs.publish }}" = "true" ] || [ "${{ github.event_name }}" = "schedule" ]; then ARGS="$ARGS --publish"; fi
-          if [ "$INSTAGRAM_ENABLED" = "true" ] || [ "${{ inputs.instagram }}" = "true" ]; then ARGS="$ARGS --instagram"; fi
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.instagram }}" = "true" ]; then ARGS="$ARGS --instagram"; fi
           python -m purffle_shorts daily $ARGS
 
       - name: Record failure details (if run failed)
