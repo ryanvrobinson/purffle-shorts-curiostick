@@ -122,6 +122,13 @@ class R2Config:
             missing.append("R2_ENDPOINT (or CLOUDFLARE_R2_ACCOUNT_ID)")
         return missing
 
+    @property
+    def endpoint(self) -> str | None:
+        if self.endpoint_url:
+            return self.endpoint_url.rstrip("/")
+        if self.account_id:
+            return f"https://{self.account_id}.r2.cloudflarestorage.com"
+        return None
 
 
 @dataclass(frozen=True)
@@ -145,14 +152,6 @@ class CloudinaryConfig:
             "CLOUDINARY_API_SECRET": self.api_secret,
         }
         return [name for name, value in values.items() if not value]
-
-    @property
-    def endpoint(self) -> str | None:
-        if self.endpoint_url:
-            return self.endpoint_url.rstrip("/")
-        if self.account_id:
-            return f"https://{self.account_id}.r2.cloudflarestorage.com"
-        return None
 
 
 @dataclass(frozen=True)
@@ -264,6 +263,7 @@ def _validate_public_base_url(value: str | None) -> str:
         raise InstagramError("Cloudflare R2 public URL must be an HTTPS URL without embedded credentials.")
     if parsed.query or parsed.fragment:
         raise InstagramError("Cloudflare R2 public URL must not contain query or fragment strings.")
+    return value.rstrip("/") + "/"
 
 
 def _validate_cloudinary_url(url: str) -> None:
@@ -430,8 +430,10 @@ class InstagramPublisher:
         cloudinary_config: CloudinaryConfig | None = None,
         sleep=time.sleep,
         monotonic=time.monotonic,
+        wall_clock=time.time,
         poll_interval: int = 60,
         processing_timeout: int = 300,
+        max_schedule_wait: int = 300,
     ):
         self.config = config
         self.r2_config = r2_config
@@ -445,8 +447,10 @@ class InstagramPublisher:
             self.cloudinary_uploader = None  # type: ignore[assignment]
         self.sleep = sleep
         self.monotonic = monotonic
+        self.wall_clock = wall_clock
         self.poll_interval = poll_interval
         self.processing_timeout = processing_timeout
+        self.max_schedule_wait = max_schedule_wait
         self.account_id: str | None = None
         self.page_id: str | None = None
 
@@ -738,13 +742,34 @@ class InstagramPublisher:
             if status != "IN_PROGRESS":
                 raise InstagramError(f"Instagram returned unexpected container status: {status!r}.")
 
-    def publish(self, settings: Settings, result: Result) -> PublishResult:
+    def publish(
+        self,
+        settings: Settings,
+        result: Result,
+        *,
+        publish_at: datetime | None = None,
+        state_key: str | None = None,
+        state_store=None,
+    ) -> PublishResult:
+        video = result.video
+        state_path = video.with_suffix(video.suffix + ".instagram.json") if video else None
+        if state_path and state_key and state_store:
+            saved_state = state_store.get_slot_instagram_state(state_key)
+            if saved_state and not state_path.exists():
+                _save_state(state_path, saved_state)
         try:
-            return self._publish(settings, result)
+            return self._publish(settings, result, publish_at=publish_at)
         except OSError as exc:
             raise InstagramError(f"Instagram local video/state operation failed: {exc}") from exc
+        finally:
+            if state_path and state_key and state_store and state_path.exists():
+                state = _load_state(state_path)
+                if state:
+                    state_store.save_slot_instagram_state(state_key, state)
 
-    def _publish(self, settings: Settings, result: Result) -> PublishResult:
+    def _publish(
+        self, settings: Settings, result: Result, *, publish_at: datetime | None = None
+    ) -> PublishResult:
         del settings
         video = result.video
         if video is None:
@@ -817,9 +842,7 @@ class InstagramPublisher:
                         video_url = _public_video_url(self.r2_config, object_key)
                     if video_size != expected_size:
                         raise InstagramError(
-                            "Hosted upload size mismatch: expected {} bytes, got {}.".format(
-                                expected_size, video_size
-                            )
+                            f"Hosted upload size mismatch: expected {expected_size} bytes, got {video_size}."
                         )
                     state["video_url"] = video_url
                     state["host_provider"] = self.video_host
@@ -887,42 +910,119 @@ class InstagramPublisher:
             state["status"] = "ready"
             state["error"] = None
             _save_state(state_path, state)
-            state["status"] = "publishing"
-            _save_state(state_path, state)
-            try:
-                response = self._api_request(
-                    "POST",
-                    f"{self.account_id}/media_publish",
-                    data={"creation_id": state["container_id"]},
-                )
-            except MetaAPIError as exc:
-                if exc.status_code in {400, 401, 403, 429} or exc.is_rate_limit:
-                    state["status"] = "ready"
-                else:
-                    state["status"] = "publish_unknown"
-                state["error"] = str(exc)
-                _save_state(state_path, state)
-                raise
-            media_id = response.get("id")
-            if not isinstance(media_id, str) or not media_id:
-                state["status"] = "publish_unknown"
-                state["error"] = "Meta accepted media_publish but returned no media ID."
-                _save_state(state_path, state)
-                raise InstagramError(state["error"])
+            return self._publish_ready_container(state, state_path, publish_at=publish_at)
 
-            state.update(status="published", media_id=media_id, error=None)
+    def _publish_ready_container(
+        self, state: dict, state_path: Path, *, publish_at: datetime | None
+    ) -> PublishResult:
+        if publish_at is not None:
+            if publish_at.tzinfo is None or publish_at.utcoffset() is None:
+                raise InstagramError("Instagram publish_at must include a timezone.")
+            wait_seconds = publish_at.timestamp() - self.wall_clock()
+            state["publish_at"] = publish_at.astimezone(timezone.utc).isoformat()
+            if wait_seconds > self.max_schedule_wait:
+                state["status"] = "ready"
+                state["error"] = None
+                _save_state(state_path, state)
+                raise InstagramError(
+                    "Instagram Reel container is ready; retry at or after the target time."
+                )
+            if wait_seconds > 0:
+                self.sleep(wait_seconds)
+
+        state["status"] = "publishing"
+        _save_state(state_path, state)
+        try:
+            response = self._api_request(
+                "POST",
+                f"{self.account_id}/media_publish",
+                data={"creation_id": state["container_id"]},
+            )
+        except MetaAPIError as exc:
+            if exc.status_code in {400, 401, 403, 429} or exc.is_rate_limit:
+                state["status"] = "ready"
+            else:
+                state["status"] = "publish_unknown"
+            state["error"] = str(exc)
             _save_state(state_path, state)
-            permalink = None
+            raise
+        media_id = response.get("id")
+        if not isinstance(media_id, str) or not media_id:
+            state["status"] = "publish_unknown"
+            state["error"] = "Meta accepted media_publish but returned no media ID."
+            _save_state(state_path, state)
+            raise InstagramError(state["error"])
+
+        state.update(status="published", media_id=media_id, error=None)
+        _save_state(state_path, state)
+        permalink = None
+        try:
+            permalink = self._api_request("GET", media_id, params={"fields": "permalink"}).get("permalink")
+        except MetaAPIError as exc:
+            state["permalink_error"] = str(exc)
+            _save_state(state_path, state)
+            log.warning("Instagram Reel %s published; permalink lookup failed: %s", media_id, exc)
+        if isinstance(permalink, str) and permalink:
+            state["permalink"] = permalink
+            _save_state(state_path, state)
+        return PublishResult(True, media_id, state.get("permalink"))
+
+    def resume(
+        self,
+        settings: Settings,
+        *,
+        state_key: str,
+        state_store,
+        publish_at: datetime | None = None,
+    ) -> PublishResult:
+        del settings
+        state_path = Path(state_store.data_path) / "instagram" / f"{state_key}.instagram.json"
+        with _state_lock(state_path):
+            state = state_store.get_slot_instagram_state(state_key)
+            if not state or not state.get("container_id"):
+                raise InstagramError(f"No persisted Instagram container exists for slot {state_key}.")
+            if state.get("status") == "published" and state.get("media_id"):
+                return PublishResult(True, state["media_id"], state.get("permalink"))
+            if state.get("status") in PUBLISH_UNKNOWN_STATES:
+                raise InstagramError(
+                    "A prior Instagram operation has an ambiguous outcome; refusing to retry blindly. "
+                    f"Reconcile container {state.get('container_id')} before retrying."
+                )
+            _save_state(state_path, state)
             try:
-                permalink = self._api_request("GET", media_id, params={"fields": "permalink"}).get("permalink")
-            except MetaAPIError as exc:
-                state["permalink_error"] = str(exc)
+                checks = self.readiness()
+                blocked = [f"{check.name}: {check.detail}" for check in checks if check.ok is False]
+                if blocked:
+                    raise InstagramError("Instagram Reels readiness blocked: " + "; ".join(blocked))
+                if not self.account_id:
+                    raise InstagramError("Instagram account ID was not resolved by the Meta readiness check.")
+                try:
+                    status = self._wait_for_processing(state["container_id"])
+                except ContainerFailedError as exc:
+                    state.update(status="container_failed", error=str(exc))
+                    _save_state(state_path, state)
+                    raise
+                except (MetaAPIError, InstagramError) as exc:
+                    state.update(status="processing", error=str(exc))
+                    _save_state(state_path, state)
+                    raise
+                if status == "PUBLISHED":
+                    state.update(
+                        status="published_unreconciled",
+                        error="Meta reports PUBLISHED, but no media ID was recorded.",
+                    )
+                    _save_state(state_path, state)
+                    raise InstagramError(
+                        "Meta reports the container is already published, but its media ID is unknown; "
+                        "manual reconciliation is required."
+                    )
+                state.update(status="ready", error=None)
                 _save_state(state_path, state)
-                log.warning("Instagram Reel %s published; permalink lookup failed: %s", media_id, exc)
-            if isinstance(permalink, str) and permalink:
-                state["permalink"] = permalink
-                _save_state(state_path, state)
-            return PublishResult(True, media_id, state.get("permalink"))
+                return self._publish_ready_container(state, state_path, publish_at=publish_at)
+            finally:
+                updated_state = _load_state(state_path)
+                if updated_state:
+                    state_store.save_slot_instagram_state(state_key, updated_state)
 
 
 def is_instagram_configured() -> bool:
@@ -935,9 +1035,32 @@ def check_instagram_readiness() -> list[ReadinessCheck]:
     return InstagramPublisher(InstagramConfig.from_env(), R2Config.from_env()).readiness()
 
 
-def publish_reel(settings: Settings, result: Result) -> bool:
-    """Publish one approved CurioStick MP4 as an Instagram Reel only."""
-    outcome = InstagramPublisher(InstagramConfig.from_env(), R2Config.from_env()).publish(settings, result)
+def _publisher_for_settings(settings: Settings) -> InstagramPublisher:
+    video_host = getattr(settings, "instagram_video_host", None) or os.getenv("INSTAGRAM_VIDEO_HOST", "r2")
+    return InstagramPublisher(
+        InstagramConfig.from_env(),
+        R2Config.from_env(),
+        video_host=video_host,
+        cloudinary_config=CloudinaryConfig.from_env(),
+    )
+
+
+def publish_reel(
+    settings: Settings,
+    result: Result,
+    *,
+    publish_at: datetime | None = None,
+    state_key: str | None = None,
+    state_store=None,
+) -> bool:
+    """Publish or resume the slot's approved MP4 as an Instagram Reel."""
+    outcome = _publisher_for_settings(settings).publish(
+        settings,
+        result,
+        publish_at=publish_at,
+        state_key=state_key,
+        state_store=state_store,
+    )
     return outcome.ok
 
 
@@ -1009,4 +1132,41 @@ class CloudinaryUploader:
                 f"found {uploaded_size!r}."
             )
         return secure_url, uploaded_size
+def resume_reel(
+    settings: Settings,
+    state_key: str,
+    state_store,
+    publish_at: datetime,
+) -> bool:
+    """Resume the persisted Instagram container without needing to upload YouTube again."""
+    publisher = _publisher_for_settings(settings)
+    state = state_store.get_slot_instagram_state(state_key)
+    if state and state.get("container_id"):
+        return publisher.resume(
+            settings,
+            state_key=state_key,
+            state_store=state_store,
+            publish_at=publish_at,
+        ).ok
+
+    slot = state_store.get_slot(state_key)
+    record = state_store.get(slot["video_id"]) if slot and slot.get("video_id") else None
+    video_path = Path(record["video_path"]) if record and record.get("video_path") else None
+    if video_path is None or not video_path.is_file():
+        raise InstagramError(f"No persisted Instagram container or source MP4 exists for slot {state_key}.")
+    result = Result(
+        ok=True,
+        title=record.get("title", ""),
+        folder=Path(record["folder"]) if record.get("folder") else None,
+        video=video_path,
+        status="scheduled",
+        record_id=record["id"],
+    )
+    return publish_reel(
+        settings,
+        result,
+        publish_at=publish_at,
+        state_key=state_key,
+        state_store=state_store,
+    )
 
