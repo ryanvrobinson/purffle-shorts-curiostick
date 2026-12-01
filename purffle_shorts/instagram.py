@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import re  # ADD: needed for CloudinaryConfig validation
 import tempfile
 import time
 from contextlib import contextmanager
@@ -23,6 +24,7 @@ log = logging.getLogger("purffle")
 
 API_VERSION = "v27.0"
 API_BASE = f"https://graph.facebook.com/{API_VERSION}"
+MAX_CLOUDINARY_SIMPLE_UPLOAD_BYTES: int = 100 * 1024 * 1024  # 100 MB
 EXPECTED_USERNAME = "curiostickfacts"
 REQUIRED_PERMISSIONS = {
     "instagram_basic",
@@ -119,6 +121,30 @@ class R2Config:
         if not self.endpoint_url and not self.account_id:
             missing.append("R2_ENDPOINT (or CLOUDFLARE_R2_ACCOUNT_ID)")
         return missing
+
+
+
+@dataclass(frozen=True)
+class CloudinaryConfig:
+    cloud_name: str | None
+    api_key: str | None
+    api_secret: str | None
+
+    @classmethod
+    def from_env(cls) -> CloudinaryConfig:
+        return cls(
+            cloud_name=_first_env("CLOUDINARY_CLOUD_NAME"),
+            api_key=_first_env("CLOUDINARY_API_KEY"),
+            api_secret=_first_env("CLOUDINARY_API_SECRET"),
+        )
+
+    def missing_variables(self) -> list[str]:
+        values = {
+            "CLOUDINARY_CLOUD_NAME": self.cloud_name,
+            "CLOUDINARY_API_KEY": self.api_key,
+            "CLOUDINARY_API_SECRET": self.api_secret,
+        }
+        return [name for name, value in values.items() if not value]
 
     @property
     def endpoint(self) -> str | None:
@@ -237,8 +263,25 @@ def _validate_public_base_url(value: str | None) -> str:
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
         raise InstagramError("Cloudflare R2 public URL must be an HTTPS URL without embedded credentials.")
     if parsed.query or parsed.fragment:
-        raise InstagramError("Cloudflare R2 public URL must not include a query string or fragment.")
-    return value.rstrip("/") + "/"
+        raise InstagramError("Cloudflare R2 public URL must not contain query or fragment strings.")
+
+
+def _validate_cloudinary_url(url: str) -> None:
+    """Validate that a Cloudinary secure_url has the expected format."""
+    if not url.startswith("https://res.cloudinary.com/"):
+        raise InstagramError("Cloudinary secure URL must use HTTPS; got HTTP instead.")
+    # Cloudinary URLs have format: https://res.cloudinary.com/{cloud_name}/video/...
+    # or .../upload/v1/...
+    parsed = urlparse(url)
+    path = parsed.path
+    # Accept paths like /video/, /upload/, /video/upload/, /upload/v1/, etc.
+    # The cloud name is always the first path component
+    path_parts = [p for p in path.split("/") if p]
+    if len(path_parts) < 2:
+        raise InstagramError(f"Cloudinary secure URL has invalid path: {url}")
+    # Check that the media path components exist (cloud_name, then video/upload)
+    if path_parts[1] not in ("video", "upload"):
+        raise InstagramError(f"Cloudinary secure URL missing video/upload path: {url}")
 
 
 def _public_video_url(config: R2Config, key: str) -> str:
@@ -383,6 +426,8 @@ class InstagramPublisher:
         *,
         session: requests.Session | None = None,
         s3_client=None,
+        video_host: str = "r2",
+        cloudinary_config: CloudinaryConfig | None = None,
         sleep=time.sleep,
         monotonic=time.monotonic,
         poll_interval: int = 60,
@@ -391,7 +436,13 @@ class InstagramPublisher:
         self.config = config
         self.r2_config = r2_config
         self.session = session or requests.Session()
-        self.uploader = R2Uploader(r2_config, client=s3_client)
+        self.video_host = video_host
+        if video_host == "cloudinary":
+            self.cloudinary_uploader = CloudinaryUploader(cloudinary_config or CloudinaryConfig.from_env(), session=self.session)
+            self.uploader = None  # type: ignore[assignment]
+        else:
+            self.uploader = R2Uploader(r2_config, client=s3_client)
+            self.cloudinary_uploader = None  # type: ignore[assignment]
         self.sleep = sleep
         self.monotonic = monotonic
         self.poll_interval = poll_interval
@@ -632,6 +683,10 @@ class InstagramPublisher:
 
     def readiness(self) -> list[ReadinessCheck]:
         checks = self._check_meta()
+        if self.video_host == "cloudinary":
+            # Cloudinary does not use R2; skip R2-specific checks
+            checks.append(ReadinessCheck("Cloudflare R2", True, "Cloudinary upload path active; no R2 configuration needed"))
+            return checks
         missing = self.r2_config.missing_variables()
         if missing:
             checks.append(ReadinessCheck("Cloudflare R2 configuration", False, "Missing " + ", ".join(missing)))
@@ -734,7 +789,11 @@ class InstagramPublisher:
                 raise InstagramError("Instagram account ID was not resolved by the Meta readiness check.")
 
             object_key = f"reels/{video_hash}.mp4"
-            video_url = _public_video_url(self.r2_config, object_key)
+            if self.video_host == "cloudinary":
+                # video_url will be set after upload_video below
+                video_url = None  # placeholder, set during upload
+            else:
+                video_url = _public_video_url(self.r2_config, object_key)
             state = {
                 **state,
                 "sha256": video_hash,
@@ -750,8 +809,23 @@ class InstagramPublisher:
 
             if not state.get("container_id"):
                 try:
-                    self.uploader.upload_video(video, object_key)
-                    self._public_url_reachable(video_url, video_size)
+                    expected_size = video.stat().st_size
+                    if self.video_host == "cloudinary":
+                        video_url, video_size = self.cloudinary_uploader.upload_video(video, object_key)
+                    else:
+                        video_size = self.uploader.upload_video(video, object_key)
+                        video_url = _public_video_url(self.r2_config, object_key)
+                    if video_size != expected_size:
+                        raise InstagramError(
+                            "Hosted upload size mismatch: expected {} bytes, got {}.".format(
+                                expected_size, video_size
+                            )
+                        )
+                    state["video_url"] = video_url
+                    state["host_provider"] = self.video_host
+                    _save_state(state_path, state)
+                    if self.video_host == "r2":
+                        self._public_url_reachable(video_url, video_size)
                 except InstagramError as exc:
                     state["status"] = "upload_failed"
                     state["error"] = str(exc)
@@ -865,3 +939,74 @@ def publish_reel(settings: Settings, result: Result) -> bool:
     """Publish one approved CurioStick MP4 as an Instagram Reel only."""
     outcome = InstagramPublisher(InstagramConfig.from_env(), R2Config.from_env()).publish(settings, result)
     return outcome.ok
+
+
+class CloudinaryUploader:
+    """Signed, server-side Cloudinary video upload using the free Upload API."""
+
+    def __init__(self, config: CloudinaryConfig, *, session: requests.Session | None = None, clock=time.time):
+        self.config = config
+        self.session = session or requests.Session()
+        self.clock = clock
+
+    def upload_video(self, video: Path, key: str) -> tuple[str, int]:
+        missing = self.config.missing_variables()
+        if missing:
+            raise InstagramError("Cloudinary is not configured; missing " + ", ".join(missing))
+        if not self.config.cloud_name or not re.fullmatch(r"[A-Za-z0-9_-]+", self.config.cloud_name):
+            raise InstagramError("CLOUDINARY_CLOUD_NAME has an invalid format.")
+        expected_size = video.stat().st_size
+        if expected_size > MAX_CLOUDINARY_SIMPLE_UPLOAD_BYTES:
+            raise InstagramError(
+                "Cloudinary's standard upload endpoint accepts files up to 100 MB; "
+                "use R2 or reduce the video size."
+            )
+
+        public_id = key.rsplit(".", 1)[0].strip("/")
+        if not public_id or any(part in {".", ".."} for part in public_id.split("/")):
+            raise InstagramError("Cloudinary video key is invalid.")
+        params = {
+            "overwrite": "true",
+            "public_id": public_id,
+            "timestamp": str(int(self.clock())),
+            "unique_filename": "false",
+            "use_filename": "false",
+        }
+        canonical = "&".join(f"{name}={params[name]}" for name in sorted(params))
+        signature = hashlib.sha1(f"{canonical}{self.config.api_secret}".encode()).hexdigest()
+        data = {**params, "api_key": self.config.api_key, "signature": signature}
+        endpoint = f"https://api.cloudinary.com/v1_1/{quote(self.config.cloud_name, safe='')}/video/upload"
+
+        try:
+            with video.open("rb") as media:
+                response = self.session.post(
+                    endpoint,
+                    data=data,
+                    files={"file": (video.name, media, "video/mp4")},
+                    timeout=(15, 300),
+                )
+        except (OSError, requests.RequestException) as exc:
+            raise InstagramError(f"Cloudinary video upload failed ({type(exc).__name__}).") from exc
+
+        if response.status_code >= 400:
+            raise InstagramError(f"Cloudinary video upload failed (HTTP {response.status_code}).")
+
+        try:
+            payload = response.json()
+        except requests.exceptions.JSONDecodeError as exc:
+            raise InstagramError("Cloudinary video upload returned invalid JSON.") from exc
+        if not isinstance(payload, dict) or payload.get("error"):
+            raise InstagramError("Cloudinary video upload was rejected.")
+
+        secure_url = payload.get("secure_url")
+        if not isinstance(secure_url, str):
+            raise InstagramError("Cloudinary upload response did not include a secure URL.")
+        _validate_cloudinary_url(secure_url)
+        uploaded_size = payload.get("bytes")
+        if not isinstance(uploaded_size, int) or uploaded_size != expected_size:
+            raise InstagramError(
+                f"Cloudinary upload verification failed: expected {expected_size} bytes, "
+                f"found {uploaded_size!r}."
+            )
+        return secure_url, uploaded_size
+
