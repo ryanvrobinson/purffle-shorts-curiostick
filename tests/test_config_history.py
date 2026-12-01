@@ -17,6 +17,16 @@ def test_legacy_env_names_still_work(monkeypatch):
     assert s.end_cta == ""
 
 
+def test_llm_model_env_aliases_are_read_without_placeholder_defaults(monkeypatch):
+    monkeypatch.setattr("purffle_shorts.config.load_env", lambda: None)
+    for key in ("LLM_MODEL", "NVIDIA_MODEL", "GEMINI_MODEL", "NVIDIA_NIM_MODEL", "GROQ_MODEL"):
+        monkeypatch.delenv(key, raising=False)
+    assert Settings.from_env().llm_model == ""
+
+    monkeypatch.setenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")
+    assert Settings.from_env().llm_model == "nvidia/nemotron-3.5-super-vl-120b-a12b"
+
+
 def test_parse_resolution_fallback():
     assert parse_resolution("garbage") == (1080, 1920)
 
