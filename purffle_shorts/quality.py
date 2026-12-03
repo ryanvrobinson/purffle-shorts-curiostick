@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 
 from . import ffmpeg
 from .config import ASPECTS, Settings, duration_window, short_duration_bounds
+from .render import outro_duration
 from .script import HOOK_BAD_PATTERNS
 
 if TYPE_CHECKING:
@@ -270,11 +271,16 @@ class QualityGate:
                 return QualityCheck("duration", False, "Invalid duration")
 
             min_dur, max_dur = duration_window(self.settings.target_seconds)
+            appended = outro_duration(self.settings)
+            min_dur += appended
+            max_dur += appended
             # The 40-second Shorts format uses a strict window: preferred 36-40s
             # with a hard maximum of 40s (no encoding tolerance added above the cap).
             short = short_duration_bounds(self.settings.target_seconds)
             if short is not None:
                 min_dur, max_dur = short
+                min_dur += appended
+                max_dur += appended
 
             if short is not None:
                 # Shorts contract: the hard maximum is never exceeded; the

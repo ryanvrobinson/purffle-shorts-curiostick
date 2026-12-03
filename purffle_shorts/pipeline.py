@@ -23,7 +23,7 @@ from .llm import LLM, LLMConfigError, LLMNotConfigured
 from .media import AI_SOURCES, MediaItem, Visuals
 from .overlays import ChatMessage, build_overlays
 from .quality import QualityGate
-from .render import extract_frame, render_video
+from .render import extract_frame, outro_duration, render_video
 from .script import (
     CARD_STYLES,
     DEFAULT_CAST,
@@ -612,9 +612,11 @@ class Studio:
 
             self._step("check")
             info = ffmpeg.probe(video)
-            if (info["width"], info["height"]) != s.resolution or abs(info["duration"] - total) > 0.5:
+            expected_duration = total + outro_duration(s)
+            if (info["width"], info["height"]) != s.resolution or abs(info["duration"] - expected_duration) > 0.5:
                 raise RuntimeError(f"Render check failed: got {info['width']}x{info['height']} "
-                                   f"{info['duration']:.2f}s, expected {s.width}x{s.height} {total:.2f}s")
+                                   f"{info['duration']:.2f}s, expected {s.width}x{s.height} "
+                                   f"{expected_duration:.2f}s")
             if not info["has_audio"]:
                 raise RuntimeError("Render check failed: the rendered video has no audio track")
             # Report how the narration length compares with the requested target so a drift is visible
@@ -748,8 +750,9 @@ class Studio:
         except RuntimeError:
             raise
         except Exception as e:
-            # Never block an upload due to a duplicate-check failure.
-            log.warning("Duplicate upload check skipped: %s", e)
+            raise RuntimeError(
+                f"Unable to verify that this video is not already on YouTube; refusing to upload: {e}"
+            ) from e
 
     def _translation(self, script: Script, pick: Topic, writer: str, lang: str, s: Settings,
                      by_scene: dict[int, MediaItem], credits: set[str], parent_id: int, upload: bool) -> Result:
@@ -897,18 +900,11 @@ class Studio:
             notify.send(self.s, "queued", title=rec["title"], detail="daily upload limit reached")
             return "queued"
 
-        # Best-effort cross-runner idempotency: if this slot already has a video on the
-        # channel (e.g. the history database was not carried over to this runner), do not
-        # re-upload. This never blocks an upload if YouTube itself cannot be reached.
+        # Cross-runner idempotency: without a successful search, do not upload because
+        # another runner may already have scheduled this slot.
         if slot is not None and run_date is not None:
-            try:
-                yt = YT.service(self.s, interactive=False)
-                found = YT.find_existing_video(yt, f"CurioStick Short slot {slot} {run_date}")
-            except YT.NotAuthorized:
-                found = None
-            except Exception as e:  # network/auth hiccups: local ledger remains the authority
-                log.warning("YouTube duplicate check could not run: %s", e)
-                found = None
+            yt = YT.service(self.s, interactive=False)
+            found = YT.find_existing_video(yt, f"CurioStick Short slot {slot} {run_date}")
             if found:
                 log.warning("Slot %s on %s already has YouTube video %s; not re-uploading",
                             slot, run_date, found)

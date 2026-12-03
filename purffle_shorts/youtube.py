@@ -34,24 +34,32 @@ _lock = threading.Lock()
 
 
 def find_existing_video(yt, marker: str) -> str | None:
-    """Best-effort check whether the authorized channel already has a video matching ``marker``.
+    """Check whether the authorized channel already has a video matching ``marker``.
 
     Used as a cross-runner idempotency net: if a slot's video is already on YouTube
     (and the history database did not carry over to this runner), we do not re-upload.
-    Never blocks an upload: any failure returns None.
+    Any failure is surfaced so callers cannot upload without the duplicate check.
     """
     from googleapiclient.errors import HttpError
     try:
-        resp = yt.search().list(part="id", forMine=True, type="video",
+        resp = yt.search().list(part="id,snippet", forMine=True, type="video",
                                 q=marker, maxResults=5).execute()
         items = resp.get("items") or []
-        if items:
-            return items[0]["id"]["videoId"]
+        marker_folded = marker.casefold()
+        for item in items:
+            snippet = item.get("snippet") or {}
+            searchable = f"{snippet.get('title', '')}\n{snippet.get('description', '')}".casefold()
+            if marker_folded in searchable:
+                return item["id"]["videoId"]
     except HttpError as e:
-        log.warning("YouTube duplicate search failed: %s", e)
+        if e.resp.status in (401, 403):
+            raise NotAuthorized(
+                "YouTube duplicate search is unauthorized. Reauthorize with the "
+                "youtube.readonly scope by running `python -m purffle_shorts auth`."
+            ) from e
+        raise RuntimeError(f"YouTube duplicate search failed (HTTP {e.resp.status}).") from e
     except Exception as e:  # pragma: no cover - network/auth hiccups
-        log.warning("YouTube duplicate search failed: %s", e)
-    return None
+        raise RuntimeError(f"YouTube duplicate search failed: {e}") from e
 
 
 class QuotaExceeded(RuntimeError):
@@ -63,13 +71,13 @@ class NotAuthorized(RuntimeError):
 
 
 def scopes_for(settings: Settings) -> list[str]:
-    return [SCOPE_UPLOAD] + ([SCOPE_MANAGE] if settings.playlist_id else [])
+    return [SCOPE_UPLOAD, SCOPE_READONLY] + ([SCOPE_MANAGE] if settings.playlist_id else [])
 
 
 def auth_scopes(settings: Settings) -> list[str]:
     """Everything the current settings will need; asked for once by the `auth` command."""
     extra = [SCOPE_READONLY] if settings.learn_from_stats and not settings.youtube_api_key else []
-    return scopes_for(settings) + extra
+    return list(dict.fromkeys(scopes_for(settings) + extra))
 
 
 def _load_legacy_pickle():

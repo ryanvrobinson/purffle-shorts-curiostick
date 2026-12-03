@@ -340,6 +340,8 @@ class DailyAutomation:
                 log.info("Skipping YouTube upload (skip_upload=%s, settings.upload=%s)",
                          self.skip_upload, self.settings.upload)
 
+            instagram_published = False
+            instagram_error = ""
             if self.skip_instagram:
                 log.info("Instagram Reels disabled; pass --instagram to opt in")
             elif not uploaded:
@@ -474,7 +476,8 @@ class SlotAutomation:
     def __init__(self, settings: Settings, slot: int, run_date: str | None = None,
                  dry_run: bool = False, skip_quality: bool = False,
                  studio: Studio | None = None, history: History | None = None,
-                 recover: bool = True, publish_instagram: bool = False):
+                 recover: bool = True, publish_instagram: bool = False,
+                 publish_at_override: str | None = None):
         if slot not in SLOT_TIMES:
             raise ConfigError(f"Invalid slot {slot}: choose 1 (09:00 IST), 2 (14:00 IST) or 3 (19:00 IST)")
         self.s = settings.with_overrides(upload=False)
@@ -485,6 +488,7 @@ class SlotAutomation:
         self.skip_quality = skip_quality
         self.recover = recover
         self.publish_instagram = publish_instagram
+        self.publish_at_override = publish_at_override
         self.history = history or History(self.s.data_path / "history.db")
         self.studio = studio or Studio(self.s)
         self._failures_dir = self.s.data_path / "failures"
@@ -504,19 +508,26 @@ class SlotAutomation:
         """
         moments = slot_publish_moments(self.run_date, self.s.timezone)
         publish_at = moments[self.slot]                       # aware IST datetime
-        publish_at_utc = youtube.to_rfc3339(publish_at)
         now = datetime.now(publish_at.tzinfo)
+        if self.publish_at_override and not self.history.is_slot_done(self.key):
+            try:
+                override = datetime.fromisoformat(self.publish_at_override)
+            except ValueError as exc:
+                raise ConfigError("--publish-at must be an ISO timestamp with an explicit timezone offset") from exc
+            if override.tzinfo is None or override.utcoffset() is None:
+                raise ConfigError("--publish-at must include an explicit timezone offset")
+            publish_at = override.astimezone(now.tzinfo)
+            if publish_at <= now + timedelta(minutes=5):
+                raise ConfigError("--publish-at must be at least five minutes in the future")
+        publish_at_utc = youtube.to_rfc3339(publish_at)
 
         log.info("Slot %s (%s) for %s: publish target %s = %s UTC",
                  self.slot, SLOT_TIMES[self.slot], self.run_date,
                  publish_at.isoformat(), publish_at_utc)
 
-        # Catch-up policy: if this slot's nominal publication time has passed and the
-        # video was not already produced, publish at the next available future slot
-        # instead of dropping it or publishing into the past. Dry runs keep the
-        # original target (nothing is scheduled) so a manual dry-run still works
-        # after the nominal slot time.
-        if (not self.dry_run and publish_at <= now
+        # Slots 1 and 2 never drift into another slot or day. Slot 3 retains its
+        # existing catch-up behavior for compatibility.
+        if (self.slot == 3 and not self.dry_run and publish_at <= now
                 and not self.history.is_slot_done(self.key)):
             catch_up = next_available_moment(now, self.s.timezone)
             log.warning(
@@ -531,6 +542,26 @@ class SlotAutomation:
         if self.recover:
             recovery = self.history.get_recovery_for_slot(self.key)
             if recovery:
+                if (self.slot in (1, 2) and not self.dry_run
+                        and publish_at <= now + timedelta(minutes=5)):
+                    error = (
+                        f"Slot {self.slot} target {publish_at.isoformat()} is missed; "
+                        "manual recovery requires an explicit future --publish-at timestamp"
+                    )
+                    self.history.record_slot(
+                        self.key, self.run_date, self.slot, publish_at_utc, "missed", error=error,
+                    )
+                    self.history.update_slot_progress(
+                        self.key, youtube_upload_status="not_attempted",
+                        youtube_schedule_status="missed",
+                    )
+                    out = SlotRunResult(
+                        ok=False, slot=self.slot, run_date=self.run_date, key=self.key,
+                        publish_at_utc=publish_at_utc, publish_at_ist=publish_at.isoformat(),
+                        skipped=True, skip_reason=error, error=error,
+                    )
+                    self._write_summary(out)
+                    return out
                 log.info("Found pending recovery for %s (attempt %d/%d, stage %s)",
                          self.key, recovery["retry_count"], recovery["max_retries"],
                          recovery["stage"])
@@ -617,12 +648,21 @@ class SlotAutomation:
             existing = self.history.get_slot(self.key)
             msg = f"Slot {self.slot} for {self.run_date} already scheduled (video {existing.get('youtube_id')})"
             log.info(msg)
+            self.history.update_slot_progress(
+                self.key, youtube_upload_status="succeeded", youtube_schedule_status="scheduled",
+            )
             existing_publish_at_utc = existing.get("publish_at_utc") or publish_at_utc
             existing_publish_at = datetime.fromisoformat(
                 existing_publish_at_utc.replace("Z", "+00:00")
             ).astimezone(publish_at.tzinfo)
             if self.publish_instagram and not self.dry_run and existing:
                 instagram_published, instagram_error = self._resume_instagram(existing, existing_publish_at)
+                self.history.update_slot_progress(
+                    self.key, instagram_status=(
+                        "published" if instagram_published else
+                        "failed" if instagram_error else "not_requested"
+                    ),
+                )
                 return SlotRunResult(
                     ok=True,
                     slot=self.slot,
@@ -669,6 +709,11 @@ class SlotAutomation:
                 log.warning(msg)
                 self.history.record_slot(self.key, self.run_date, self.slot, publish_at_utc,
                                          "missed", error="publish time passed")
+                self.history.update_slot_progress(
+                    self.key, generation_status="not_started", render_status="not_started",
+                    youtube_upload_status="not_attempted", youtube_schedule_status="missed",
+                    instagram_status="pending" if self.publish_instagram else "not_requested",
+                )
                 self.history.record_failure(
                     self.run_date, self.slot, self.key, None, "schedule", msg,
                     recoverable=True, rendered=False, uploaded=False,
@@ -677,6 +722,13 @@ class SlotAutomation:
                     ok=False, slot=self.slot, run_date=self.run_date, key=self.key,
                     publish_at_utc=publish_at_utc, publish_at_ist=publish_at.isoformat(),
                     skipped=True, skip_reason=msg, error=msg)
+
+        self.history.record_slot(self.key, self.run_date, self.slot, publish_at_utc, "processing")
+        self.history.update_slot_progress(
+            self.key, generation_status="running", render_status="pending",
+            youtube_upload_status="pending", youtube_schedule_status="pending",
+            instagram_status="pending" if self.publish_instagram else "not_requested",
+        )
 
         # 3. Generate the video (topic, script, voice, footage, render).
         try:
@@ -687,6 +739,10 @@ class SlotAutomation:
             recoverable = not isinstance(e, (LLMError, youtube.NotAuthorized))
             self.history.record_slot(self.key, self.run_date, self.slot, publish_at_utc,
                                      "failed", error=error)
+            self.history.update_slot_progress(
+                self.key, generation_status="failed", render_status="not_started",
+                youtube_upload_status="not_attempted", youtube_schedule_status="failed",
+            )
             self.history.record_failure(
                 self.run_date, self.slot, self.key, None, "script", error,
                 recoverable=recoverable,
@@ -699,6 +755,10 @@ class SlotAutomation:
             log.error(error)
             self.history.record_slot(self.key, self.run_date, self.slot, publish_at_utc,
                                      "failed", error=error)
+            self.history.update_slot_progress(
+                self.key, generation_status="failed", render_status="not_started",
+                youtube_upload_status="not_attempted", youtube_schedule_status="failed",
+            )
             self.history.record_failure(
                 self.run_date, self.slot, self.key, result.title, "script", error,
                 recoverable=True,
@@ -707,6 +767,10 @@ class SlotAutomation:
                 ok=False, slot=self.slot, run_date=self.run_date, key=self.key,
                 publish_at_utc=publish_at_utc, publish_at_ist=publish_at.isoformat(),
                 video_result=result, error=error)
+
+        self.history.update_slot_progress(
+            self.key, generation_status="succeeded", render_status="succeeded",
+        )
 
         # 4. Quality gate: a failed gate blocks publishing and is recorded.
         quality_report = None
@@ -718,6 +782,10 @@ class SlotAutomation:
                 self._save_failure_details(result, quality_report)
                 self.history.record_slot(self.key, self.run_date, self.slot, publish_at_utc,
                                          "failed", error=error)
+                self.history.update_slot_progress(
+                    self.key, youtube_upload_status="not_attempted",
+                    youtube_schedule_status="failed",
+                )
                 self.history.record_failure(
                     self.run_date, self.slot, self.key, result.title, "qc", error,
                     recoverable=True, rendered=True,
@@ -731,12 +799,40 @@ class SlotAutomation:
 
         # 5. Dry run: everything above ran, but nothing is uploaded or scheduled.
         if self.dry_run:
+            self.history.record_slot(
+                self.key, self.run_date, self.slot, publish_at_utc, "dry_run",
+                title=result.title, video_id=result.record_id,
+            )
+            self.history.update_slot_progress(
+                self.key, youtube_upload_status="not_attempted",
+                youtube_schedule_status="not_scheduled",
+            )
             return SlotRunResult(
                 ok=True, slot=self.slot, run_date=self.run_date, key=self.key,
                 publish_at_utc=publish_at_utc, publish_at_ist=publish_at.isoformat(),
                 video_result=result, quality_report=quality_report, dry_run=True)
 
         # 6. Non-interactive scheduled upload: private + future publishAt.
+        if self.slot in (1, 2) and publish_at <= datetime.now(publish_at.tzinfo) + timedelta(minutes=5):
+            error = (
+                f"Slot {self.slot} target {publish_at.isoformat()} is no longer safely in the future; "
+                "rendered video retained for explicit manual rescheduling"
+            )
+            self.history.record_slot(self.key, self.run_date, self.slot, publish_at_utc,
+                                     "missed", error=error, video_id=result.record_id)
+            self.history.update_slot_progress(
+                self.key, youtube_upload_status="not_attempted",
+                youtube_schedule_status="missed",
+            )
+            self.history.record_failure(
+                self.run_date, self.slot, self.key, result.title, "schedule", error,
+                recoverable=True, rendered=True, uploaded=False, video_id=result.record_id,
+            )
+            return SlotRunResult(
+                ok=False, slot=self.slot, run_date=self.run_date, key=self.key,
+                publish_at_utc=publish_at_utc, publish_at_ist=publish_at.isoformat(),
+                video_result=result, quality_report=quality_report, error=error)
+
         try:
             status = self.studio.upload_scheduled(
                 result.record_id, publish_at, result, slot=self.slot, run_date=self.run_date)
@@ -746,6 +842,9 @@ class SlotAutomation:
             recoverable = not isinstance(e, youtube.NotAuthorized)
             self.history.record_slot(self.key, self.run_date, self.slot, publish_at_utc,
                                      "failed", error=error)
+            self.history.update_slot_progress(
+                self.key, youtube_upload_status="failed", youtube_schedule_status="failed",
+            )
             self.history.record_failure(
                 self.run_date, self.slot, self.key, result.title, "upload", error,
                 recoverable=recoverable, rendered=True, uploaded=False,
@@ -757,12 +856,21 @@ class SlotAutomation:
                 video_result=result, quality_report=quality_report, error=error)
 
         rec = self.history.get(result.record_id)
-        if status == "scheduled":
+        if status in ("scheduled", "already-uploaded"):
             self.history.record_slot(self.key, self.run_date, self.slot, publish_at_utc,
                                      "scheduled", youtube_id=rec.get("youtube_id"),
                                      title=rec.get("title"), video_id=result.record_id)
+            self.history.update_slot_progress(
+                self.key, youtube_upload_status="succeeded", youtube_schedule_status="scheduled",
+            )
             log.info("Slot %s scheduled on YouTube: %s", self.slot, rec.get("youtube_id"))
             instagram_published, instagram_error = self._publish_instagram(result, publish_at)
+            self.history.update_slot_progress(
+                self.key, instagram_status=(
+                    "published" if instagram_published else
+                    "failed" if instagram_error else "not_requested"
+                ),
+            )
             return SlotRunResult(
                 ok=True, slot=self.slot, run_date=self.run_date, key=self.key,
                 publish_at_utc=publish_at_utc, publish_at_ist=publish_at.isoformat(),
@@ -774,6 +882,9 @@ class SlotAutomation:
             log.warning(error)
             self.history.record_slot(self.key, self.run_date, self.slot, publish_at_utc,
                                      "queued", error=error)
+            self.history.update_slot_progress(
+                self.key, youtube_upload_status="queued", youtube_schedule_status="pending",
+            )
             return SlotRunResult(
                 ok=False, slot=self.slot, run_date=self.run_date, key=self.key,
                 publish_at_utc=publish_at_utc, publish_at_ist=publish_at.isoformat(),
@@ -782,6 +893,9 @@ class SlotAutomation:
         log.error(error)
         self.history.record_slot(self.key, self.run_date, self.slot, publish_at_utc,
                                  "failed", error=error)
+        self.history.update_slot_progress(
+            self.key, youtube_upload_status="failed", youtube_schedule_status="failed",
+        )
         return SlotRunResult(
             ok=False, slot=self.slot, run_date=self.run_date, key=self.key,
             publish_at_utc=publish_at_utc, publish_at_ist=publish_at.isoformat(),
@@ -806,11 +920,21 @@ class SlotAutomation:
             self.history.record_slot(self.key, self.run_date, self.slot, publish_at_utc,
                                      "scheduled", youtube_id=recovery["youtube_id"],
                                      title=recovery.get("topic"), video_id=recovery.get("video_id"))
+            self.history.update_slot_progress(
+                self.key, generation_status="succeeded", render_status="succeeded",
+                youtube_upload_status="succeeded", youtube_schedule_status="scheduled",
+            )
             instagram_published = False
             instagram_error = ""
             if self.publish_instagram and not self.dry_run:
                 existing = self.history.get_slot(self.key) or recovery
                 instagram_published, instagram_error = self._resume_instagram(existing, publish_at)
+                self.history.update_slot_progress(
+                    self.key, instagram_status=(
+                        "published" if instagram_published else
+                        "failed" if instagram_error else "not_requested"
+                    ),
+                )
             return SlotRunResult(
                 ok=True, slot=self.slot, run_date=self.run_date, key=self.key,
                 publish_at_utc=publish_at_utc, publish_at_ist=publish_at.isoformat(),
@@ -854,6 +978,10 @@ class SlotAutomation:
                         log.error(err)
                         self.history.record_slot(self.key, self.run_date, self.slot,
                                                  publish_at_utc, "failed", error=err)
+                        self.history.update_slot_progress(
+                            self.key, generation_status="succeeded", render_status="succeeded",
+                            youtube_upload_status="not_attempted", youtube_schedule_status="failed",
+                        )
                         return SlotRunResult(
                             ok=False, slot=self.slot, run_date=self.run_date, key=self.key,
                             publish_at_utc=publish_at_utc, publish_at_ist=publish_at.isoformat(),
@@ -869,21 +997,34 @@ class SlotAutomation:
                         log.error(err)
                         self.history.record_slot(self.key, self.run_date, self.slot,
                                                  publish_at_utc, "failed", error=err)
+                        self.history.update_slot_progress(
+                            self.key, youtube_upload_status="failed", youtube_schedule_status="failed",
+                        )
                         return SlotRunResult(
                             ok=False, slot=self.slot, run_date=self.run_date, key=self.key,
                             publish_at_utc=publish_at_utc, publish_at_ist=publish_at.isoformat(),
                             error=err)
                     rec2 = self.history.get(recovery["video_id"])
-                    if status == "scheduled":
+                    if status in ("scheduled", "already-uploaded"):
                         self.history.record_slot(self.key, self.run_date, self.slot,
                                                  publish_at_utc, "scheduled",
                                                  youtube_id=rec2.get("youtube_id"),
                                                  title=rec2.get("title"),
                                                  video_id=recovery["video_id"])
+                        self.history.update_slot_progress(
+                            self.key, generation_status="succeeded", render_status="succeeded",
+                            youtube_upload_status="succeeded", youtube_schedule_status="scheduled",
+                        )
                         self.history.mark_recovery_completed(recovery_id, "retry-upload",
                                                              rec2.get("youtube_id"))
                         instagram_published, instagram_error = self._publish_instagram(
                             existing_result, publish_at)
+                        self.history.update_slot_progress(
+                            self.key, instagram_status=(
+                                "published" if instagram_published else
+                                "failed" if instagram_error else "not_requested"
+                            ),
+                        )
                         return SlotRunResult(
                             ok=True, slot=self.slot, run_date=self.run_date, key=self.key,
                             publish_at_utc=publish_at_utc, publish_at_ist=publish_at.isoformat(),
@@ -893,7 +1034,12 @@ class SlotAutomation:
                 # Dry run: recovery succeeded up to upload point
                 self.history.mark_recovery_completed(recovery_id, "retry-dry-run")
                 self.history.record_slot(self.key, self.run_date, self.slot, publish_at_utc,
-                                         "scheduled", title=rec_row.get("title"))
+                                         "dry_run", title=rec_row.get("title"),
+                                         video_id=recovery["video_id"])
+                self.history.update_slot_progress(
+                    self.key, generation_status="succeeded", render_status="succeeded",
+                    youtube_upload_status="not_attempted", youtube_schedule_status="not_scheduled",
+                )
                 return SlotRunResult(
                     ok=True, slot=self.slot, run_date=self.run_date, key=self.key,
                     publish_at_utc=publish_at_utc, publish_at_ist=publish_at.isoformat(),
@@ -942,6 +1088,25 @@ class SlotAutomation:
             f"- Dry run: {out.dry_run}",
             f"- Skipped: {out.skipped}" + (f" — {out.skip_reason}" if out.skip_reason else ""),
         ]
+        if out.error:
+            lines.append("- Outcome: failed")
+        elif out.skipped:
+            lines.append("- Outcome: skipped (slot already scheduled or missed)")
+        elif out.uploaded:
+            lines.append("- Outcome: uploaded and scheduled on YouTube")
+        elif out.dry_run:
+            lines.append("- Outcome: rendered; upload not attempted (dry run)")
+        else:
+            lines.append("- Outcome: completed without a confirmed YouTube schedule")
+        slot_state = self.history.get_slot(out.key)
+        if slot_state:
+            lines.extend([
+                f"- Generation: {slot_state['generation_status']}",
+                f"- Rendering: {slot_state['render_status']}",
+                f"- YouTube upload: {slot_state['youtube_upload_status']}",
+                f"- YouTube schedule: {slot_state['youtube_schedule_status']}",
+                f"- Instagram: {slot_state['instagram_status']}",
+            ])
         uploaded = f"- Uploaded: {out.uploaded}"
         if out.youtube_id:
             # A scheduled upload is private until its publishAt time: it is not yet

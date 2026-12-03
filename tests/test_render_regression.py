@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import pytest
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageOps, ImageStat
+from pathlib import Path
 
 from purffle_shorts import ffmpeg, overlays, render
 from purffle_shorts.media import MediaItem
@@ -58,17 +59,11 @@ def test_render_video_keeps_scene_timing_av_sync_and_overlays(settings, tmp_path
         frames[at] = Image.open(_frame(video, at, tmp_path / f"scene-{at}.png")).convert("RGB")
     assert frames[0.5].getpixel((10, 300))[0] > 150
     assert frames[2.5].getpixel((10, 300))[1] > 60
-    assert max(frames[4.5].getpixel((10, 300))) < 40
+    assert frames[4.5].getpixel((10, 300))[2] > 60
 
     cta_frame = Image.open(_frame(video, 4.2, tmp_path / "cta.png")).convert("RGB")
     cta_yellow = _count(cta_frame, (150, 200, 211, 221), lambda p: p[0] > 180 and p[1] > 200 and p[2] < 80)
     assert cta_yellow > 200
-
-    endcard_frame = Image.open(_frame(video, 4.2, tmp_path / "endcard.png")).convert("RGB")
-    red_button = _count(endcard_frame, (40, 458, 320, 535),
-                        lambda p: p[0] > 180 and p[1] < 100 and p[2] < 100)
-    assert red_button > 8000
-
 
 def _settings(settings, tmp_path):
     return settings.with_overrides(resolution=(360, 640), fps=24, transition="none", color_grade="none",
@@ -119,6 +114,30 @@ def _render(settings, tmp_path, scene_parts, *, with_captions, name):
     plan = overlays.build_overlays(settings, chunks, TOTAL, "AMAZING DISCOVERY", work)
     out = tmp_path / f"{name}.mp4"
     return render.render_video(settings, items, [2.0, 2.0, 2.0], voice, TOTAL, plan, out, work)
+
+
+@needs_ffmpeg
+def test_supplied_subscribe_gif_is_appended_once_as_the_final_visual(settings, tmp_path, scene_parts):
+    source = Path(__file__).parents[1] / "data" / "outros" / "curiostick-subscribe.gif"
+    assert source.is_file()
+    s = _settings(settings, tmp_path).with_overrides(outro_gif=str(source), end_cta="")
+    video = _render(s, tmp_path, scene_parts, with_captions=True, name="with-outro")
+
+    expected_outro = render.outro_duration(s)
+    assert expected_outro == pytest.approx(5.85, abs=0.1)
+    info = ffmpeg.probe(video)
+    assert info["has_video"] and info["has_audio"]
+    assert info["duration"] == pytest.approx(TOTAL + expected_outro, abs=0.15)
+
+    actual = Image.open(_frame(video, TOTAL + 0.2, tmp_path / "outro-first.png")).convert("RGB")
+    with Image.open(source) as gif:
+        gif.seek(0)
+        first_frame = gif.convert("RGBA")
+        contained = ImageOps.contain(first_frame, (s.width, s.height), Image.Resampling.LANCZOS)
+    expected = Image.new("RGBA", (s.width, s.height), (0, 0, 0, 255))
+    expected.alpha_composite(contained, ((s.width - contained.width) // 2, (s.height - contained.height) // 2))
+    difference = ImageChops.difference(actual, expected.convert("RGB"))
+    assert max(ImageStat.Stat(difference).mean) < 18
 
 
 @needs_ffmpeg

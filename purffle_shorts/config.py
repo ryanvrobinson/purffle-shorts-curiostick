@@ -222,6 +222,9 @@ class Settings:
     caption_emphasis_color: str = ""  # blank = the style's active colour
     caption_contrast: str = "auto"    # auto|never|safe — charcoal scrim for readability over footage
     caption_transition_stagger: float = 0.35  # 0..1: how far the exit overlaps the next caption
+    caption_italic: bool = False      # italic emphasis for the Lobster-style reference look
+    outro_gif: str = "data/outros/curiostick-subscribe.gif"
+    outro_seconds: float = 5.0
     music_dir: str = "music"
     music_file: str = "back.mp3"
     music_volume: float = 0.14
@@ -412,6 +415,9 @@ class Settings:
             caption_contrast=_env("CAPTION_CONTRAST", d.caption_contrast).lower(),
             caption_transition_stagger=max(0.0, min(1.0, _float("CAPTION_TRANSITION_STAGGER",
                                                               d.caption_transition_stagger))),
+            caption_italic=_bool(_env("CAPTION_ITALIC", str(d.caption_italic))),
+            outro_gif=_env("OUTRO_GIF", d.outro_gif),
+            outro_seconds=max(0.5, _float("OUTRO_SECONDS", d.outro_seconds)),
             music_dir=_env("MUSIC_DIR", d.music_dir),
             music_file=_env("MUSIC_FILE", d.music_file),
             music_volume=max(0.0, _float("MUSIC_VOLUME", d.music_volume, "SHORTS_MUSIC_VOLUME")),

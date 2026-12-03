@@ -371,6 +371,47 @@ def test_publish_uploads_and_creates_reels_only_then_records_confirmation(config
     assert not any("/feed" in call[1] or "/stories" in call[1] for call in session.calls)
 
 
+def test_publish_reel_accepts_slot_publish_arguments(video, monkeypatch):
+    from purffle_shorts.instagram import PublishResult, publish_reel
+
+    calls = {}
+
+    class FakePublisher:
+        def __init__(self, _config, _r2_config, **_kwargs):
+            pass
+
+        def publish(self, settings, result, *, publish_at, state_key, state_store):
+            calls.update(
+                settings=settings,
+                result=result,
+                publish_at=publish_at,
+                state_key=state_key,
+                state_store=state_store,
+            )
+            return PublishResult(True, media_id="instagram-id")
+
+    monkeypatch.setattr("purffle_shorts.instagram.InstagramPublisher", FakePublisher)
+    target = datetime(2026, 12, 2, 8, 30, tzinfo=timezone.utc)
+    settings = Settings()
+    result = Result(ok=True, video=video)
+    state_store = object()
+
+    assert publish_reel(
+        settings,
+        result,
+        publish_at=target,
+        state_key="2026-12-02-slot-2",
+        state_store=state_store,
+    )
+    assert calls == {
+        "settings": settings,
+        "result": result,
+        "publish_at": target,
+        "state_key": "2026-12-02-slot-2",
+        "state_store": state_store,
+    }
+
+
 def test_confirmed_publication_is_idempotent(configs, video):
     session = FakeMetaSession()
     s3 = FakeR2Client(video.stat().st_size)
@@ -531,6 +572,48 @@ def test_persisted_container_recovers_without_reupload(configs, video, tmp_path)
     assert s3.uploads and len(s3.uploads) == 1
     assert not any(call[0] == "POST" and call[1].endswith("/ig-id/media") for call in retry_session.calls)
     assert retry_session.publish_calls == 1
+
+
+def test_resume_reel_accepts_slot_recovery_arguments_without_local_mp4(tmp_path, monkeypatch):
+    from purffle_shorts.history import History
+    from purffle_shorts.instagram import PublishResult, resume_reel
+
+    history = History(tmp_path / "history.db")
+    key = "2026-12-02-slot-2"
+    history.record_slot(key, "2026-12-02", 2, "2026-12-02T08:30:00Z", "scheduled")
+    history.save_slot_instagram_state(
+        key, {"status": "ready", "container_id": "existing-container"}
+    )
+    target = datetime(2026, 12, 2, 8, 30, tzinfo=timezone.utc)
+    calls = {}
+
+    class FakePublisher:
+        def resume(self, settings, *, state_key, state_store, publish_at):
+            calls.update(
+                settings=settings,
+                state_key=state_key,
+                state_store=state_store,
+                publish_at=publish_at,
+            )
+            return PublishResult(True, media_id="instagram-id")
+
+    settings = Settings(data_dir=str(tmp_path / "data"))
+    monkeypatch.setattr(
+        "purffle_shorts.instagram._publisher_for_settings", lambda _settings: FakePublisher()
+    )
+
+    assert resume_reel(
+        settings,
+        state_key=key,
+        state_store=history,
+        publish_at=target,
+    )
+    assert calls == {
+        "settings": settings,
+        "state_key": key,
+        "state_store": history,
+        "publish_at": target,
+    }
 
 
 def test_r2_upload_failure_is_reported_without_meta_container(configs, video):

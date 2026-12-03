@@ -2,21 +2,24 @@ name: CurioStick Shorts — Slot 1 (9:00 AM IST)
 
 on:
   schedule:
-    # 03:30 UTC = 09:00 IST. Generates, quality-checks and schedules the slot-1 Short
-    # to go public at 03:30 UTC = 09:00 AM IST (about 2 hours of lead time).
-    - cron: '30 3 * * *'
+    # 00:30 UTC = 06:00 IST. Start three hours before the 09:00 IST target.
+    - cron: '30 0 * * *'
   workflow_dispatch:
     inputs:
       publish:
-        description: "Actually schedule the video on YouTube (default: dry run, nothing is published)"
+        description: "Actually schedule the video on YouTube (manual runs publish by default)"
         type: boolean
-        default: false
+        default: true
       instagram:
         description: "Publish this slot to Instagram Reels (default: disabled)"
         type: boolean
         default: false
       date:
         description: "IST date for this slot; set the original date when retrying a prior run"
+        type: string
+        default: ""
+      publish_at:
+        description: "Optional explicit future ISO timestamp (IST offset), required to reschedule a missed slot"
         type: string
         default: ""
 
@@ -34,6 +37,13 @@ jobs:
     env:
       SLOT: "1"
       RUN_DATE_OVERRIDE: ${{ inputs.date }}
+      PUBLISH_AT_OVERRIDE: ${{ inputs.publish_at }}
+      OUTRO_GIF: "data/outros/curiostick-subscribe.gif"
+      ALIGN: "faster-whisper"
+      CAPTION_STYLE: "lobster"
+      CAPTION_POSITION: "center"
+      CAPTION_EMPHASIS: "auto"
+      CAPTION_MAX_WORDS: "3"
       # ── LLM — NVIDIA (Nemotron, OpenAI-compatible) ──
       LLM_PROVIDER: "nvidia"
       NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
@@ -109,7 +119,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core espeak-ng
 
       - name: Install project dependencies
-        run: pip install -e ".[dev]"
+        run: pip install -e ".[dev,whisper]"
 
       - name: Write YouTube OAuth credentials
         env:
@@ -128,10 +138,11 @@ jobs:
         run: |
           RUN_DATE="$RUN_DATE_OVERRIDE"
           if [ -z "$RUN_DATE" ]; then RUN_DATE=$(TZ=Asia/Kolkata date +%F); fi
-          ARGS="--slot ${{ env.SLOT }} --date $RUN_DATE --verbose"
-          if [ "${{ inputs.publish }}" = "true" ] || [ "${{ github.event_name }}" = "schedule" ]; then ARGS="$ARGS --publish"; fi
-          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.instagram }}" = "true" ]; then ARGS="$ARGS --instagram"; fi
-          python -m purffle_shorts daily $ARGS
+          ARGS=(--slot "$SLOT" --date "$RUN_DATE" --verbose)
+          if [ "${{ inputs.publish }}" = "true" ] || [ "${{ github.event_name }}" = "schedule" ]; then ARGS+=(--publish); fi
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.instagram }}" = "true" ]; then ARGS+=(--instagram); fi
+          if [ -n "$PUBLISH_AT_OVERRIDE" ]; then ARGS+=(--publish-at "$PUBLISH_AT_OVERRIDE"); fi
+          python -m purffle_shorts daily "${ARGS[@]}"
 
       - name: Record failure details (if run failed)
         if: failure()

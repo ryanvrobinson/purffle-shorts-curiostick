@@ -43,7 +43,8 @@ def _clean_env(monkeypatch):
 @pytest.fixture
 def settings(tmp_path) -> Settings:
     font = next((f for f in FONT_CANDIDATES if Path(f).exists()), "")
-    return Settings(output_dir=str(tmp_path / "out"), data_dir=str(tmp_path / "data"), caption_font=font, upload=False)
+    return Settings(output_dir=str(tmp_path / "out"), data_dir=str(tmp_path / "data"), caption_font=font,
+                    outro_gif="", upload=False)
 
 
 needs_ffmpeg = pytest.mark.skipif(

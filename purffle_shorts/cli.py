@@ -576,6 +576,7 @@ def cmd_daily(args, s: Settings) -> int:
             s, slot=args.slot, run_date=args.date,
             dry_run=not args.publish, skip_quality=args.skip_quality,
             publish_instagram=args.instagram,
+            publish_at_override=getattr(args, "publish_at", None),
         )
         result = automation.run_slot()
         label = SLOT_LABELS[args.slot]
@@ -592,7 +593,6 @@ def cmd_daily(args, s: Settings) -> int:
             print("  Published to Instagram Reels")
         if result.instagram_error:
             print(f"  Instagram Reels error: {result.instagram_error}")
-            return 1
         if result.error:
             print(f"  Error: {result.error}")
             return 1
@@ -702,6 +702,8 @@ def build_parser() -> argparse.ArgumentParser:
                        help="publishing slot: 1 = 09:00 IST, 2 = 14:00 IST, 3 = 19:00 IST")
     daily.add_argument("--date", metavar="YYYY-MM-DD",
                        help="Asia/Kolkata date for the slot (default: today in --timezone)")
+    daily.add_argument("--publish-at", metavar="ISO-TIMESTAMP",
+                       help="explicit future timestamp with timezone offset, for a missed slot retry")
     daily.add_argument("--publish", action="store_true",
                        help="actually schedule the video on YouTube; without it the run is dry-run only")
     daily.add_argument("--instagram", action="store_true", help="enable Instagram Reels publishing")

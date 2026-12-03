@@ -68,6 +68,45 @@ def test_pronounced_words_keep_the_original_caption_timing():
     assert (timed[1].start, timed[1].end) == (0.1, 0.4)
 
 
+def test_faster_whisper_captions_follow_final_audio_transcript(tmp_path, monkeypatch):
+    audio = tmp_path / "voice.wav"
+    _write_silence(audio)
+    native_script_words = [
+        Word("The", 0.0, 0.1),
+        Word("original", 0.1, 0.3),
+        Word("script.", 0.3, 0.5),
+    ]
+    recognized_audio_words = [
+        Word("The", 0.04, 0.16),
+        Word("actual", 0.18, 0.38),
+        Word("words.", 0.4, 0.62),
+    ]
+
+    def fake_edge(_text, out, _config):
+        return audio, native_script_words, "test-voice"
+
+    monkeypatch.setitem(tts._ENGINE_FUNCS, "edge", fake_edge)
+    monkeypatch.setattr(tts, "_align", lambda _audio, _settings: (recognized_audio_words, "aligned"))
+    speech = tts.synthesize(
+        "The original script.", tmp_path,
+        Settings(tts_engine="edge", align="faster-whisper"),
+    )
+
+    assert [word.text for word in speech.words] == ["The", "actual", "words."]
+    assert [(word.start, word.end) for word in speech.words] == [
+        (0.04, 0.16), (0.18, 0.38), (0.4, 0.62),
+    ]
+
+
+def test_explicit_faster_whisper_mode_does_not_fall_back_to_script_estimates(tmp_path, monkeypatch):
+    def unavailable(*_args):
+        raise ImportError("faster-whisper unavailable")
+
+    monkeypatch.setattr(tts, "_align_faster_whisper", unavailable)
+    with pytest.raises(RuntimeError, match="requires the local Whisper extra"):
+        tts._align(tmp_path / "voice.wav", Settings(align="faster-whisper"))
+
+
 # ------------------------------------------------------------------ voice resilience
 
 def _write_silence(path: Path, seconds: float = 0.5) -> None:

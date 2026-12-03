@@ -18,7 +18,16 @@ import sys
 COLUMNS = (
     "key", "run_date", "slot", "publish_at_utc", "youtube_id", "video_id",
     "instagram_state", "title", "status", "created_at", "updated_at", "error",
+    "generation_status", "render_status", "youtube_upload_status",
+    "youtube_schedule_status", "instagram_status",
 )
+PROGRESS_COLUMNS = {
+    "generation_status": "TEXT NOT NULL DEFAULT 'pending'",
+    "render_status": "TEXT NOT NULL DEFAULT 'pending'",
+    "youtube_upload_status": "TEXT NOT NULL DEFAULT 'pending'",
+    "youtube_schedule_status": "TEXT NOT NULL DEFAULT 'pending'",
+    "instagram_status": "TEXT NOT NULL DEFAULT 'not_requested'",
+}
 
 
 def _column_names(connection: sqlite3.Connection) -> set[str]:
@@ -34,7 +43,10 @@ def merge(remote_path: str, local_path: str) -> int:
     lcon = sqlite3.connect(local_path)
     try:
         local_columns = _column_names(lcon)
-        for name, kind in (("video_id", "INTEGER"), ("instagram_state", "TEXT")):
+        for name, kind in (
+            ("video_id", "INTEGER"), ("instagram_state", "TEXT"),
+            *PROGRESS_COLUMNS.items(),
+        ):
             if name not in local_columns:
                 lcon.execute(f"ALTER TABLE slot_uploads ADD COLUMN {name} {kind}")
         local_columns = _column_names(lcon)

@@ -487,9 +487,16 @@ def _align(audio: Path, settings: Settings) -> tuple[list[Word], str]:
             return _align_faster_whisper(audio, lang), "aligned"
         except ImportError:
             if mode == "faster-whisper":
-                log.warning("ALIGN=faster-whisper but it isn't installed (pip install faster-whisper)")
+                raise RuntimeError(
+                    "ALIGN=faster-whisper requires the local Whisper extra; install with "
+                    "`pip install -e \".[whisper]\"`."
+                )
         except Exception as e:
+            if mode == "faster-whisper":
+                raise RuntimeError(f"Local Whisper transcription of the final narration failed: {e}") from e
             log.warning("faster-whisper alignment failed: %s", e)
+        if mode == "faster-whisper":
+            raise RuntimeError("Local Whisper returned no word timestamps for the final narration.")
     if mode == "openai" and settings.openai_api_key:
         try:
             return _align_openai(audio, lang, settings.openai_api_key), "aligned"
@@ -510,7 +517,9 @@ def synthesize(text: str, out_dir: Path, settings: Settings) -> Speech:
     tokens = tokenize(text, settings.language)
     mapped = any(n != 1 for n in groups)
     spoken_tokens = tokenize(spoken_text, settings.language) if mapped else tokens
-    if native:
+    if settings.align == "faster-whisper":
+        words, timing = _align(audio, settings)
+    elif native:
         words, timing = _pronounced_timings(tokens, spoken_tokens, groups, native, dur), "native"
     elif engine == "silent":
         words, timing = estimate_timings(tokens, dur), "estimated"

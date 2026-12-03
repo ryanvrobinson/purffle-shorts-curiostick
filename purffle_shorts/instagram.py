@@ -976,7 +976,7 @@ class InstagramPublisher:
         publish_at: datetime | None = None,
     ) -> PublishResult:
         del settings
-        state_path = Path(state_store.data_path) / "instagram" / f"{state_key}.instagram.json"
+        state_path = Path(state_store.path).parent / "instagram" / f"{state_key}.instagram.json"
         with _state_lock(state_path):
             state = state_store.get_slot_instagram_state(state_key)
             if not state or not state.get("container_id"):

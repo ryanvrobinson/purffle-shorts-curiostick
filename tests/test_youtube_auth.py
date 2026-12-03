@@ -6,8 +6,9 @@ from __future__ import annotations
 
 import json
 import urllib.parse
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -58,6 +59,7 @@ class FakeFlow:
         self.redirect_uri = redirect_uri
         self.fetch_token_called_with = None
         self.fail_token = fail_token
+        self.run_local_server_called_with = None
         # Generate a realistic authorization URL with scope, matching what
         # google-auth-oauthlib's authorization_url() produces when scopes are
         # passed to from_client_secrets_file().
@@ -89,6 +91,10 @@ class FakeFlow:
         4. Exchanging the code for credentials via fetch_token()
         5. Returning the credentials
         """
+        self.run_local_server_called_with = {
+            "host": host, "port": port, "open_browser": open_browser,
+            "timeout_seconds": timeout_seconds,
+        }
         # Generate the authorization URL with redirect_uri (matching real behavior)
         auth_url, state = self.authorization_url(
             access_type="offline",
@@ -254,76 +260,37 @@ def test_non_interactive_no_token_raises_not_authorized(tmp_path):
 # ------------------------------------------------------------------ _run_interactive_flow: successful manual authorization
 
 
-def test_interactive_flow_success_with_full_url(tmp_path, monkeypatch):
-    """Pasting the full redirect URL exchanges the code via authorization_response."""
-    token = tmp_path / "token.json"
-    s = Settings(token_file=str(token), client_secrets="credentials.json")
-
+def test_interactive_flow_uses_google_managed_local_callback(tmp_path):
     flow = FakeFlow(FakeCreds(refresh_token="rt456"))
-    with patch("google.oauth2.credentials.Credentials.from_authorized_user_file",
-               return_value=None), \
-         patch("pathlib.Path.exists", return_value=True), \
-         patch("google_auth_oauthlib.flow.InstalledAppFlow") as mock_flow, \
-         patch("builtins.input", return_value="https://localhost/?code=authcode123&state=xyz"):
+    with patch("google_auth_oauthlib.flow.InstalledAppFlow") as mock_flow:
         mock_flow.from_client_secrets_file.return_value = flow
-        creds = Y.get_credentials(s, interactive=True)
+        creds = Y._run_interactive_flow(
+            Path("credentials.json"), Y.scopes_for(Settings()))
 
     assert creds.refresh_token == "rt456"
-    assert flow.fetch_token_called_with["authorization_response"] == (
-        "https://localhost/?code=authcode123&state=xyz")
+    assert flow.run_local_server_called_with == {
+        "host": "127.0.0.1", "port": 0, "open_browser": True, "timeout_seconds": None,
+    }
+    assert flow.fetch_token_called_with["authorization_response"].startswith("http://localhost/")
     assert flow.fetch_token_called_with["code"] is None
 
 
-def test_interactive_flow_success_with_code_only(tmp_path, monkeypatch):
-    """Pasting just the authorization code wraps it in a synthetic response URL."""
-    token = tmp_path / "token.json"
-    s = Settings(token_file=str(token), client_secrets="credentials.json")
-
-    flow = FakeFlow(FakeCreds(refresh_token="rt789"), state="my-state")
-    with patch("google.oauth2.credentials.Credentials.from_authorized_user_file",
-               return_value=None), \
-         patch("pathlib.Path.exists", return_value=True), \
-         patch("google_auth_oauthlib.flow.InstalledAppFlow") as mock_flow, \
-         patch("builtins.input", return_value="authcode123"):
+def test_interactive_flow_surfaces_local_callback_state_errors():
+    flow = Mock()
+    flow.run_local_server.side_effect = ValueError("state validation failed")
+    with patch("google_auth_oauthlib.flow.InstalledAppFlow") as mock_flow:
         mock_flow.from_client_secrets_file.return_value = flow
-        creds = Y.get_credentials(s, interactive=True)
-
-    assert creds.refresh_token == "rt789"
-    called = flow.fetch_token_called_with["authorization_response"]
-    assert "code=authcode123" in called
-    assert "state=my-state" in called
-
-
-def test_interactive_flow_invalid_state_rejected(tmp_path, monkeypatch):
-    """A redirect URL with a mismatched state is rejected by fetch_token."""
-    token = tmp_path / "token.json"
-    s = Settings(token_file=str(token), client_secrets="credentials.json")
-
-    flow = FakeFlow(FakeCreds(refresh_token="rt"), state="expected-state")
-    with patch("google.oauth2.credentials.Credentials.from_authorized_user_file",
-               return_value=None), \
-         patch("pathlib.Path.exists", return_value=True), \
-         patch("google_auth_oauthlib.flow.InstalledAppFlow") as mock_flow, \
-         patch("builtins.input", return_value="https://localhost/?code=abc&state=wrong-state"):
-        mock_flow.from_client_secrets_file.return_value = flow
-        # google_auth_oauthlib raises ValueError on state mismatch
         with pytest.raises(ValueError, match="state"):
-            Y.get_credentials(s, interactive=True)
+            Y._run_interactive_flow(Path("credentials.json"), Y.scopes_for(Settings()))
 
 
-def test_interactive_flow_missing_code_rejected(tmp_path, monkeypatch):
-    """An empty authorization response raises NotAuthorized."""
-    token = tmp_path / "token.json"
-    s = Settings(token_file=str(token), client_secrets="credentials.json")
-
-    with patch("google.oauth2.credentials.Credentials.from_authorized_user_file",
-               return_value=None), \
-         patch("pathlib.Path.exists", return_value=True), \
-         patch("google_auth_oauthlib.flow.InstalledAppFlow") as mock_flow, \
-         patch("builtins.input", return_value=""):
-        mock_flow.from_client_secrets_file.return_value = FakeFlow(FakeCreds())
+def test_interactive_flow_surfaces_missing_callback_response():
+    flow = Mock()
+    flow.run_local_server.side_effect = Y.NotAuthorized("No authorization response")
+    with patch("google_auth_oauthlib.flow.InstalledAppFlow") as mock_flow:
+        mock_flow.from_client_secrets_file.return_value = flow
         with pytest.raises(Y.NotAuthorized, match="No authorization response"):
-            Y.get_credentials(s, interactive=True)
+            Y._run_interactive_flow(Path("credentials.json"), Y.scopes_for(Settings()))
 
 
 def test_interactive_flow_token_exchange_failure(tmp_path, monkeypatch):
@@ -396,15 +363,8 @@ def test_authorization_url_contains_scope_parameter(tmp_path):
 # ------------------------------------------------------------------ end-to-end: real CLI auth path with mocked browser
 
 
-def test_get_credentials_interactive_scope_diagnostic(tmp_path, monkeypatch, capsys):
-    """End-to-end: get_credentials() -> _run_interactive_flow() generates an
-    authorization URL whose scope is diagnosed as present and correct.
-
-    This tests the actual CLI path: cmd_auth() -> get_credentials() ->
-    _run_interactive_flow(), with InstalledAppFlow mocked and user input
-    simulated. The diagnostic output must report scope present, YouTube
-    upload included, and localhost redirect URI.
-    """
+def test_get_credentials_requests_upload_and_duplicate_search_scopes(tmp_path):
+    """The interactive auth flow requests the upload and duplicate-search scopes."""
     token = tmp_path / "token.json"
     s = Settings(token_file=str(token), client_secrets="credentials.json")
 
@@ -412,25 +372,14 @@ def test_get_credentials_interactive_scope_diagnostic(tmp_path, monkeypatch, cap
     with patch("google.oauth2.credentials.Credentials.from_authorized_user_file",
                return_value=None), \
          patch("pathlib.Path.exists", return_value=True), \
-         patch("google_auth_oauthlib.flow.InstalledAppFlow") as mock_flow, \
-         patch("builtins.input", return_value="https://localhost/?code=abc&state=xyz"):
+         patch("google_auth_oauthlib.flow.InstalledAppFlow") as mock_flow:
         mock_flow.from_client_secrets_file.return_value = flow
         creds = Y.get_credentials(s, interactive=True)
 
-    # Credentials should be returned with a refresh token.
     assert creds.refresh_token == "rt_e2e"
-
-    # Diagnostic output must confirm scope is present and correct.
-    captured = capsys.readouterr().out
-    assert "Scope present: True" in captured, (
-        "Diagnostic did not report scope present in auth URL"
-    )
-    assert "YouTube upload scope: True" in captured, (
-        "Diagnostic did not report YouTube upload scope in auth URL"
-    )
-    assert "Redirect URI localhost: True" in captured, (
-        "Diagnostic did not report localhost redirect URI"
-    )
+    assert mock_flow.from_client_secrets_file.call_args.args[1] == [
+        Y.SCOPE_UPLOAD, Y.SCOPE_READONLY,
+    ]
 
 
 # ------------------------------------------------------------------ end-to-end: real InstalledAppFlow through get_credentials()
@@ -525,6 +474,8 @@ def test_real_auth_url_contains_scope(tmp_path, monkeypatch, capsys):
         f"scope parameter missing from auth URL: {auth_url[:80]}..."
     assert "https://www.googleapis.com/auth/youtube.upload" in scope_value, \
         f"YouTube upload scope missing from scope={scope_value!r}"
+    assert "https://www.googleapis.com/auth/youtube.readonly" in scope_value, \
+        f"YouTube readonly scope missing from scope={scope_value!r}"
 
     # Verify response_type and client_id are present.
     assert "response_type=code" in parsed.query, \
@@ -537,12 +488,6 @@ def test_real_auth_url_contains_scope(tmp_path, monkeypatch, capsys):
     # during the token exchange step (fetch_token), not in the authorization
     # request. This is standard OAuth 2.0 behavior.
 
-    # Verify the diagnostic output also reports correctly.
-    captured = capsys.readouterr().out
-    assert "Scope present: True" in captured, \
-        "Diagnostic did not report scope present"
-    assert "YouTube upload scope: True" in captured, \
-        "Diagnostic did not report YouTube upload scope"
 
 
 # ------------------------------------------------------------------ cmd_auth
@@ -606,6 +551,28 @@ def test_cmd_auth_returns_one_on_not_authorized(monkeypatch, capsys):
 def test_upload_scope_present():
     """The upload scope is always requested."""
     assert "https://www.googleapis.com/auth/youtube.upload" in Y.scopes_for(Settings())
+    assert "https://www.googleapis.com/auth/youtube.readonly" in Y.scopes_for(Settings())
+
+
+def test_duplicate_search_scope_failure_is_not_treated_as_no_duplicate():
+    from googleapiclient.errors import HttpError
+
+    error = HttpError(SimpleNamespace(status=403, reason="Forbidden"), b"insufficientPermissions")
+
+    class Request:
+        def execute(self):
+            raise error
+
+    class Search:
+        def list(self, **_kwargs):
+            return Request()
+
+    class YouTube:
+        def search(self):
+            return Search()
+
+    with pytest.raises(Y.NotAuthorized, match="youtube.readonly"):
+        Y.find_existing_video(YouTube(), "slot marker")
 
 
 def test_readonly_scope_for_stats():

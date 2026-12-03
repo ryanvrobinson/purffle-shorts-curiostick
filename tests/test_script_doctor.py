@@ -681,8 +681,8 @@ def test_duplicate_upload_prevented(monkeypatch):
         assert "already exists on YouTube" in str(e)
 
 
-def test_duplicate_upload_check_failure_does_not_block(monkeypatch):
-    """Duplicate check failure (network error) never blocks upload."""
+def test_duplicate_upload_check_failure_fails_closed(monkeypatch):
+    """Without a successful duplicate search, upload is refused."""
     from pathlib import Path
 
     from purffle_shorts.config import Settings
@@ -703,8 +703,11 @@ def test_duplicate_upload_check_failure_does_not_block(monkeypatch):
     import purffle_shorts.pipeline as pip
     monkeypatch.setattr(pip, "youtube", FakeYouTubeModule)
 
-    # Should not raise — duplicate check failure is non-blocking
-    studio._check_duplicate_upload(settings, "My Video", Path("video.mp4"))
+    try:
+        studio._check_duplicate_upload(settings, "My Video", Path("video.mp4"))
+        raise AssertionError("Should refuse upload when duplicate check fails")
+    except RuntimeError as error:
+        assert "refusing to upload" in str(error)
 
 
 # ------------------------------------------------------------------ 50/100 production threshold tests

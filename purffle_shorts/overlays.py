@@ -113,7 +113,7 @@ def ensure_font(key: str, data_dir: Path) -> Path | None:
 
 
 def resolve_font(settings: Settings, style_font: str = "anton", bold: bool = False,
-                 offline: bool = False) -> tuple[Path | None, str]:
+                 offline: bool = False, italic: bool = False) -> tuple[Path | None, str]:
     """Return (font file, family name), in the order that keeps the look consistent:
 
     1. ``CAPTION_FONT`` (an explicit path always wins),
@@ -127,6 +127,20 @@ def resolve_font(settings: Settings, style_font: str = "anton", bold: bool = Fal
     bold = bold or getattr(settings, "caption_bold", False)
     if settings.caption_font and Path(settings.caption_font).exists():
         return Path(settings.caption_font), Path(settings.caption_font).stem
+    if italic or getattr(settings, "caption_italic", False):
+        italic_candidates = [
+            "C:/Windows/Fonts/seguisbi.ttf" if bold else "C:/Windows/Fonts/segoeuii.ttf",
+            "C:/Windows/Fonts/arialbi.ttf" if bold else "C:/Windows/Fonts/ariali.ttf",
+            "/System/Library/Fonts/Supplemental/Arial Bold Italic.ttf" if bold
+            else "/System/Library/Fonts/Supplemental/Arial Italic.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf" if bold
+            else "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-BoldItalic.ttf" if bold
+            else "/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf",
+        ]
+        italic = _first_existing(italic_candidates)
+        if italic:
+            return italic, italic.stem
     if family and family in FONT_SOURCES:
         key = font_key(settings.language, family)
         path = None if (offline and key == family) else ensure_font(key, settings.data_path)
@@ -302,6 +316,7 @@ class CapStyle:
     stroke: str = "#000000"
     stroke_ratio: float = 0.10
     shadow: bool = True
+    italic: bool = False
     box: str | None = None
     glow: str | None = None
     active_scale: float = 1.12
@@ -311,8 +326,10 @@ class CapStyle:
 
 
 CAPTION_STYLES = {
-    "kinetic": CapStyle(fill="#FFFFFF", active="#E8FF00", stroke="#080808", stroke_ratio=0.09,
+    "kinetic": CapStyle(fill="#FFF7E8", active="#FF7A18", stroke="#080808", stroke_ratio=0.09,
                         active_scale=1.14, pop=True),
+    "lobster": CapStyle(fill="#FFFFFF", active="#E8FF00", stroke="#080808", stroke_ratio=0.09,
+                        active_scale=1.14, pop=True, shadow=True, italic=True),
     "bold": CapStyle(fill="#FFFFFF", active="#E8FF00", stroke="#080808", stroke_ratio=0.10),
     "boxed": CapStyle(active="#FFFFFF", box=None, active_scale=1.0, stroke_ratio=0.07),
     "neon": CapStyle(active="#39FF14", glow="#00E5FF", stroke="#001018", stroke_ratio=0.05, shadow=False),
@@ -1506,8 +1523,6 @@ class OverlayPlan:
     chat: tuple[Path, int, int] | None = None  # (ffconcat playlist, x, y) for chat stories
     card: tuple[Path, int, int] | None = None  # (png, x, y) post card for Reddit-style stories
     card_until: float = 0.0
-    end_card: tuple[Path, int, int, float, float] | None = None
-    # (playlist, x, y, start, duration) animated subscribe end card inside the total duration
 
 
 def build_overlays(settings: Settings, chunks: list[Chunk], total: float, hook_text: str, work: Path, *,
@@ -1526,7 +1541,8 @@ def build_overlays(settings: Settings, chunks: list[Chunk], total: float, hook_t
     design = design_from_settings(settings, style)
     CURRENT_DESIGN = design
     style_font = design.font if design.font in FONT_SOURCES else style.font
-    font_path, family = resolve_font(settings, style_font, bold=design.bold or style_font == "anton")
+    font_path, family = resolve_font(settings, style_font, bold=design.bold or style_font == "anton",
+                                     italic=style.italic)
     card = card if card and card_until > 0 else None
     hook_until = min(2.8, total * 0.4) if settings.hook_overlay and hook_text and not card else 0.0
     cta_text = settings.end_cta.strip()
@@ -1576,8 +1592,4 @@ def build_overlays(settings: Settings, chunks: list[Chunk], total: float, hook_t
         # Chat stories keep the conversation readable: the call-to-action takes the hook's place above it.
         plan.cta = cta_png(settings, ui_font, cta_text, work / "cta.png", y_ratio=0.10 if chat else 0.30)
         plan.cta_from = cta_from
-    # Reusable animated subscribe end card, inside the total duration (never after it).
-    ec = build_end_card(settings, font_path, total, work)
-    if ec is not None:
-        plan.end_card = ec
     return plan

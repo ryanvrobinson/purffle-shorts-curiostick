@@ -65,10 +65,15 @@ CREATE TABLE IF NOT EXISTS slot_uploads (
     video_id INTEGER,                -- local video record ID used for cross-run recovery
     instagram_state TEXT,            -- secret-free Instagram container state for this slot
     title TEXT,
-    status TEXT NOT NULL,            -- scheduled | queued | failed | skipped
+    status TEXT NOT NULL,            -- scheduled | queued | dry_run | missed | failed | skipped
     created_at TEXT NOT NULL,
     updated_at TEXT,
-    error TEXT
+    error TEXT,
+    generation_status TEXT NOT NULL DEFAULT 'pending',
+    render_status TEXT NOT NULL DEFAULT 'pending',
+    youtube_upload_status TEXT NOT NULL DEFAULT 'pending',
+    youtube_schedule_status TEXT NOT NULL DEFAULT 'pending',
+    instagram_status TEXT NOT NULL DEFAULT 'not_requested'
 );
 CREATE TABLE IF NOT EXISTS analytics_metrics (
     youtube_id TEXT PRIMARY KEY,
@@ -115,6 +120,11 @@ VIDEO_COLUMNS = {
 SLOT_UPLOAD_COLUMNS = {
     "video_id": "INTEGER",
     "instagram_state": "TEXT",
+    "generation_status": "TEXT NOT NULL DEFAULT 'pending'",
+    "render_status": "TEXT NOT NULL DEFAULT 'pending'",
+    "youtube_upload_status": "TEXT NOT NULL DEFAULT 'pending'",
+    "youtube_schedule_status": "TEXT NOT NULL DEFAULT 'pending'",
+    "instagram_status": "TEXT NOT NULL DEFAULT 'not_requested'",
 }
 
 
@@ -320,14 +330,16 @@ class History:
     def record_slot(self, key: str, run_date: str, slot: int, publish_at_utc: str,
                     status: str, youtube_id: str | None = None, title: str | None = None,
                     error: str | None = None, video_id: int | None = None) -> None:
-        """Insert or refresh a slot record. `status` is one of scheduled/queued/failed/skipped."""
+        """Insert or refresh a slot record with its current publishing outcome."""
         now = now_iso()
         existing = self.get_slot(key)
         if existing:
             self._exec(
-                "UPDATE slot_uploads SET status = ?, updated_at = ?, youtube_id = ?, "
-                "video_id = COALESCE(?, video_id), title = ?, error = ? WHERE key = ?",
-                (status, now, youtube_id, video_id, title, error, key),
+                "UPDATE slot_uploads SET status = ?, updated_at = ?, "
+                "youtube_id = COALESCE(?, youtube_id), "
+                "video_id = COALESCE(?, video_id), title = COALESCE(?, title), "
+                "error = ?, publish_at_utc = ? WHERE key = ?",
+                (status, now, youtube_id, video_id, title, error, publish_at_utc, key),
             )
             return
         self._exec(
@@ -336,6 +348,25 @@ class History:
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (key, run_date, slot, publish_at_utc, status, now, youtube_id, video_id, title, error),
         )
+
+    def update_slot_progress(self, key: str, **statuses: str) -> None:
+        """Update independent generation, render, YouTube, and Instagram stage states."""
+        allowed = {
+            "generation_status", "render_status", "youtube_upload_status",
+            "youtube_schedule_status", "instagram_status",
+        }
+        if not statuses or any(name not in allowed for name in statuses):
+            raise ValueError("Invalid slot progress fields.")
+        values = {name: str(value) for name, value in statuses.items()}
+        values["updated_at"] = now_iso()
+        sets = ", ".join(f"{name} = ?" for name in values)
+        with self._db() as c:
+            cursor = c.execute(
+                f"UPDATE slot_uploads SET {sets} WHERE key = ?",
+                (*values.values(), key),
+            )
+            if cursor.rowcount == 0:
+                raise ValueError(f"Cannot update progress for unknown slot {key}.")
 
     def get_slot_instagram_state(self, key: str) -> dict | None:
         row = self.get_slot(key)

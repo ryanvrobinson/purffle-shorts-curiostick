@@ -28,6 +28,13 @@ def test_kinetic_uses_cream_text_and_orange_active_word(settings):
     assert settings.caption_style == "kinetic"
 
 
+def test_lobster_style_uses_white_yellow_and_italic():
+    style = CAPTION_STYLES["lobster"]
+    assert style.fill == "#FFFFFF"
+    assert style.active == "#E8FF00"
+    assert style.italic is True
+
+
 def test_dust_exit_adds_fading_frames(settings, tmp_path):
     s = settings.with_overrides(resolution=(360, 640), fps=30, caption_exit="dust",
                                 caption_exit_seconds=0.18)

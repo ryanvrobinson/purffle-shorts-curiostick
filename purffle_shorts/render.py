@@ -166,6 +166,76 @@ def pick_music(settings: Settings) -> Path | None:
     return f if settings.music_file and f.exists() else None
 
 
+def _outro_duration(outro: Path, settings: Settings) -> float:
+    try:
+        probed = ffmpeg.duration(outro)
+    except ffmpeg.FFmpegError:
+        probed = 0.0
+    if probed > 0:
+        return probed
+    from PIL import Image
+
+    try:
+        with Image.open(outro) as image:
+            if getattr(image, "n_frames", 1) > 1:
+                duration = 0.0
+                for frame in range(image.n_frames):
+                    image.seek(frame)
+                    duration += float(image.info.get("duration", 100)) / 1000.0
+                if duration > 0:
+                    return duration
+    except OSError as exc:
+        raise RuntimeError(f"Unable to read configured outro asset {outro}: {exc}") from exc
+    return max(0.5, float(getattr(settings, "outro_seconds", 5.0)))
+
+
+def _append_outro(settings: Settings, main: Path, outro: Path, out: Path, work: Path, main_duration: float) -> None:
+    W, H, F = settings.width, settings.height, settings.fps
+    duration = _outro_duration(outro, settings)
+    outro_mp4 = work / "curiostick-subscribe-outro.mp4"
+    ffmpeg.run([
+        "-ignore_loop", "1", "-i", str(outro.resolve()),
+        "-t", f"{duration:.3f}",
+        "-vf", f"scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,"
+               f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,fps={F}:round=near,format=yuv420p",
+        "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+        "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(outro_mp4),
+    ], label="convert supplied subscribe GIF outro", cwd=work)
+
+    f = [
+        "[0:v]settb=AVTB,setpts=PTS-STARTPTS,setsar=1[v0]",
+        "[1:v]settb=AVTB,setpts=PTS-STARTPTS,setsar=1[v1]",
+        "[0:a]aresample=48000,aformat=channel_layouts=stereo[a0]",
+        "[2:a]anull[a1]",
+        "[v0][a0][v1][a1]concat=n=2:v=1:a=1[vout][aout]",
+    ]
+    ffmpeg.run([
+        "-i", str(main.resolve()), "-i", str(outro_mp4.resolve()),
+        "-f", "lavfi", "-t", f"{duration:.3f}",
+        "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
+        "-filter_complex", ";".join(f),
+        "-map", "[vout]", "-map", "[aout]",
+        "-c:v", "libx264", "-preset", settings.preset, "-crf", str(settings.crf),
+        "-pix_fmt", "yuv420p", "-profile:v", "high",
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+        "-t", f"{main_duration + duration:.3f}",
+        "-movflags", "+faststart", str(out.resolve()),
+    ], label="append supplied subscribe GIF outro", cwd=work)
+
+
+def outro_duration(settings: Settings) -> float:
+    """Return zero when the optional outro is disabled; otherwise validate and measure it."""
+    value = str(getattr(settings, "outro_gif", "") or "").strip()
+    if not value:
+        return 0.0
+    path = Path(value)
+    if not path.is_absolute():
+        path = Path.cwd() / path
+    if not path.is_file() or path.stat().st_size <= 0:
+        raise FileNotFoundError(f"Configured outro asset does not exist or is empty: {path}")
+    return _outro_duration(path, settings)
+
+
 def compose(settings: Settings, segments: list[Path], lengths: list[float], voice: Path, total: float,
             plan: OverlayPlan, out: Path, work: Path, music: Path | None) -> Path:
     W, H, F = settings.width, settings.height, settings.fps
@@ -222,14 +292,6 @@ def compose(settings: Settings, segments: list[Path], lengths: list[float], voic
                  f"fade=t=out:st={max(0.0, u - 0.25):.3f}:d=0.25:alpha=1[card]")
         overlay("card", f"x={cx}:y={cy}:eof_action=pass:format=auto", "vcard")
         idx += 1
-    if plan.end_card:
-        playlist, x, y, e_start, e_dur = plan.end_card
-        inputs += ["-f", "concat", "-safe", "0", "-i", str(playlist.resolve())]
-        f.append(f"[{idx}:v]setpts=PTS-STARTPTS+{e_start:.3f}/TB,format=rgba[ec]")
-        overlay("ec",
-                f"x={x}:y={y}:enable='gte(t,{e_start:.3f})*lte(t,{e_start + e_dur:.3f})':format=auto",
-                "vec")
-        idx += 1
     if plan.mode == "pillow":
         if plan.captions:
             inputs += ["-f", "concat", "-safe", "0", "-i", str(plan.captions.resolve())]
@@ -281,10 +343,22 @@ def compose(settings: Settings, segments: list[Path], lengths: list[float], voic
         f.append("[v0]anull[mix]")
     f.append(f"[mix]loudnorm=I={settings.loudness_lufs}:TP=-1.5:LRA=11,aresample=48000[aout]")
 
+    outro_path = None
+    outro_gif = str(getattr(settings, "outro_gif", "") or "").strip()
+    if outro_gif:
+        candidate = Path(outro_gif)
+        if not candidate.is_absolute():
+            candidate = Path.cwd() / candidate
+        if not candidate.is_file() or candidate.stat().st_size <= 0:
+            raise FileNotFoundError(f"Configured outro asset does not exist or is empty: {candidate}")
+        outro_path = candidate
+    main_out = work / "main-without-outro.mp4"
+    final_dest = main_out if outro_path else out.resolve()
+
     def args(encode: list[str]) -> list[str]:
         return [*inputs, "-filter_complex", ";".join(f), "-map", "[vout]", "-map", "[aout]",
                 *encode, "-r", str(F), "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
-                "-t", f"{total:.3f}", "-movflags", "+faststart", str(out.resolve())]
+                "-t", f"{total:.3f}", "-movflags", "+faststart", str(final_dest)]
     encode = _encode_args(settings, final=True)
     try:
         ffmpeg.run(args(encode), label="final render", cwd=work)
@@ -295,6 +369,8 @@ def compose(settings: Settings, segments: list[Path], lengths: list[float], voic
         log.warning("Encoder %s failed; rendering again with libx264", encode[1])
         ffmpeg.run(args(_encode_args(replace(settings, video_encoder="libx264"), final=True)),
                    label="final render (libx264)", cwd=work)
+    if outro_path is not None:
+        _append_outro(settings, main_out, outro_path, out, work, total)
     return out
 
 
