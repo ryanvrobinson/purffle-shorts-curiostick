@@ -155,7 +155,20 @@ def get_credentials(settings: Settings, interactive: bool = True, extra_scopes: 
     token = Path(settings.token_file)
     creds = None
     if token.exists():
-        creds = Credentials.from_authorized_user_file(str(token))
+        try:
+            creds = Credentials.from_authorized_user_file(str(token))
+        except ValueError:
+            # Malformed token JSON (missing client_id, client_secret, refresh_token, etc.)
+            # Quarantine the invalid file and fall through to re-authorization
+            import time
+            backup_name = f"{token.name}.bak.malformed.{int(time.time())}"
+            backup = token.parent / backup_name
+            try:
+                token.rename(backup)
+                log.warning("Quarantined malformed token file to %s", backup_name)
+            except OSError as e:
+                log.warning("Could not quarantine malformed token file: %s", e)
+            creds = None
     else:
         creds = _load_legacy_pickle()
     if creds is not None and not creds.has_scopes(scopes):
