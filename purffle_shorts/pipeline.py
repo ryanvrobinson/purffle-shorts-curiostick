@@ -517,7 +517,7 @@ class Studio:
                     "Narration too long (%.1fs incl. pad; max %.1fs), attempting script reduction",
                     total, max_dur,
                 )
-                for _reduce_attempt in range(2):
+                for _reduce_attempt in range(3):
                     if s.llm_provider is None or s.llm_provider == "off":
                         break
                     try:
@@ -540,8 +540,8 @@ class Studio:
                         log.warning("Script reduction failed: %s", e)
                         break
                 else:
-                    # Loop exhausted without breaking → still too long
-                    pass
+                    # Loop exhausted without achieving target duration
+                    log.warning("Script reduction exhausted after 3 attempts")
 
                 if total > max_dur:
                     raise RuntimeError(
