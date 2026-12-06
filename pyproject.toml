@@ -53,8 +53,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-whisper = ["faster-whisper>=1.0"]
-clip = ["faster-whisper>=1.0", "yt-dlp>=2025.1"]
+whisper = ["faster-whisper>=1.0", "av>=11,<19"]
+clip = ["faster-whisper>=1.0", "av>=11,<19", "yt-dlp>=2025.1"]
 kokoro = ["kokoro>=0.9", "soundfile>=0.12"]
 coqui = ["coqui-tts>=0.24"]
 dev = ["pytest>=8", "ruff>=0.5", "pyyaml>=6.0"]

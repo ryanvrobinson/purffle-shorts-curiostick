@@ -506,12 +506,14 @@ class Studio:
             # QC maximum, attempt a meaning-preserving script reduction before
             # rendering anything. This catches overlong scripts early instead of
             # rendering a too-long video that QC will reject.
-            max_dur = float(duration_window(s.target_seconds)[1])
+            # Use short_duration_bounds for Short-format targets so the pre-render
+            # guard accounts for the 40s hard cap, leaving 2s buffer for video overhead
+            # (stock media, captions, transitions, overlays) so the quality gate's
+            # hard 40s cap is not routinely bypassed.
+            max_dur = float(short_duration_bounds(s.target_seconds)[1]) - 2.0
             # Hard maximum for the 40-second Shorts format: the rendered video must
-            # never exceed the target (40s). No tolerance is added above the cap.
+            # never exceed the cap (40.0s), with no tolerance added above it.
             short = short_duration_bounds(s.target_seconds)
-            if short is not None:
-                max_dur = min(max_dur, short[1])
             if total > max_dur:
                 log.warning(
                     "Narration too long (%.1fs incl. pad; max %.1fs), attempting script reduction",

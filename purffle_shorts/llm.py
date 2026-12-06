@@ -173,6 +173,14 @@ def available_providers(settings: Settings) -> list[str]:
 def resolve_provider_name(settings: Settings) -> str:
     name = settings.llm_provider or "auto"
     if name != "auto":
+        # When a specific provider is selected, validate its credentials are available
+        if name == "nvidia":
+            nvidia_key = os.getenv("NVIDIA_API_KEY")
+            if not nvidia_key:
+                raise LLMConfigError(
+                    "NVIDIA_API_KEY environment variable is not set. "
+                    "Set NVIDIA_API_KEY to use the NVIDIA provider."
+                )
         if name not in PRESETS:
             raise LLMConfigError(f"Unknown LLM_PROVIDER '{name}'. Choose one of: {', '.join(PRESETS)}")
         return name

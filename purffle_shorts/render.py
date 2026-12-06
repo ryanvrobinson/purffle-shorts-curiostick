@@ -316,7 +316,7 @@ def compose(settings: Settings, segments: list[Path], lengths: list[float], voic
             png, y = plan.cta
             inputs += ["-framerate", str(F), "-loop", "1", "-t", f"{total:.3f}", "-i", str(png.resolve())]
             f.append(f"[{idx}:v]format=rgba,fade=t=in:st={plan.cta_from:.3f}:d=0.3:alpha=1[cta]")
-            overlay("cta", f"x=(W-w)/2:y={y}:enable='gte(t,{plan.cta_from:.3f})':format=auto", "vcta")
+            overlay("cta", f"x=(W-w)/2:y={y}:enable='gte(t,{plan.cta_from:.3f})'", "vcta")
             idx += 1
     if settings.progress_bar:
         bar_h = max(6, H // 200)
