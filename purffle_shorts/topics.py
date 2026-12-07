@@ -31,10 +31,22 @@ from .utils import http, raise_for_status
 
 log = logging.getLogger("purffle")
 
+_picked_topics: set[str] = set()  # Session-level tracking of picked topic subjects
+
 SENSITIVE = re.compile(
     r"\b(dies|died|dead|death|killed|kills|murder\w*|shooting|shot|crash\w*|funeral|obituary|suicide|attack\w*|"
     r"wars?|bomb\w*|hostage|victims?|arrested|charged|rape|abuse|massacre|genocide|terror\w*|assassinat\w*|coup|"
     r"elect\w*|ballot|campaign|president|prime minister|parliament)\b", re.I)
+
+
+def _normalize(k: str) -> str:
+    """Normalize a key: lowercase, strip whitespace, remove source prefixes."""
+    k = k.lower().strip()
+    for prefix in ("trend:", "wiki:", "reddit:", "rss:", "file:", "idea:"):
+        if k.startswith(prefix):
+            k = k[len(prefix):]
+            break
+    return k
 
 
 @dataclass
@@ -60,9 +72,22 @@ def _weighted_sources(settings: Settings) -> list[tuple[str, float]]:
     return out or [("niche", 1.0)]
 
 
-def from_niche(settings: Settings) -> Topic:
+def from_niche(settings: Settings, history: History | None = None) -> Topic:
     niche = random.choice(settings.niches or ["interesting facts"])
-    return Topic(niche, "niche", key="")
+    topic = Topic(niche, "niche", key="")
+    # Check if this niche topic has already been used (if history provided)
+    if history is not None:
+        norm_key = _normalize(topic.key) if topic.key else ""
+        if not norm_key and topic.subject:
+            # For empty-key topics, check if subject is already in topics_used
+            db_keys = [r.get("key", "").lower().strip() for r in history._all("SELECT key FROM topics_used")]
+            if topic.subject.lower().strip() in db_keys:
+                # Niche topic already used; pick a different one
+                alternative_niches = [n for n in settings.niches or ["interesting facts"] if n != niche]
+                if alternative_niches:
+                    niche = random.choice(alternative_niches)
+                topic = Topic(niche, "niche", key="")
+    return topic
 
 
 def from_file(settings: Settings, history: History) -> Topic | None:
