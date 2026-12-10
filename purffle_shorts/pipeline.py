@@ -539,7 +539,11 @@ class Studio:
             # guard accounts for the 40s hard cap, leaving 2s buffer for video overhead
             # (stock media, captions, transitions, overlays) so the quality gate's
             # hard 40s cap is not routinely bypassed.
-            max_dur = float(short_duration_bounds(s.target_seconds)[1]) - 2.0
+            bounds = short_duration_bounds(s.target_seconds)
+            if bounds is None:
+                # target above SHORT_FORMAT_MAX_TARGET: use general duration window
+                bounds = duration_window(s.target_seconds)
+            max_dur = bounds[1] - 2.0
             # Hard maximum for the 40-second Shorts format: the rendered video must
             # never exceed the cap (40.0s), with no tolerance added above it.
             short = short_duration_bounds(s.target_seconds)

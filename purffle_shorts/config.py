@@ -76,7 +76,7 @@ ASPECTS = {"9:16": (1080, 1920), "16:9": (1920, 1080), "1:1": (1080, 1080), "4:5
 
 # One duration contract for the CLI, Studio, MCP server, environment and quality gate.
 MIN_TARGET_SECONDS = 15
-MAX_TARGET_SECONDS = 170
+MAX_TARGET_SECONDS = 300
 
 # Hard duration contract for the 40-second Shorts format:
 #   * hard maximum: 40 seconds for the rendered MP4 (measured with ffprobe, not estimated)
@@ -223,7 +223,7 @@ class Settings:
     caption_contrast: str = "auto"    # auto|never|safe — charcoal scrim for readability over footage
     caption_transition_stagger: float = 0.35  # 0..1: how far the exit overlaps the next caption
     caption_italic: bool = False      # italic emphasis for the Lobster-style reference look
-    outro_gif: str = "data/outros/curiostick-subscribe.gif"
+    outro_gif: str = "data/outros/curiostick-subscribe-longform.mp4"
     outro_seconds: float = 5.0
     music_dir: str = "music"
     music_file: str = "back.mp3"

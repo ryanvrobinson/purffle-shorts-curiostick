@@ -38,7 +38,7 @@ jobs:
       SLOT: "2"
       RUN_DATE_OVERRIDE: ${{ inputs.date }}
       PUBLISH_AT_OVERRIDE: ${{ inputs.publish_at }}
-      OUTRO_GIF: "data/outros/curiostick-subscribe.gif"
+      OUTRO_GIF: "data/outros/curiostick-subscribe-longform.mp4"
       ALIGN: "faster-whisper"
       CAPTION_STYLE: "lobster"
       CAPTION_POSITION: "center"
@@ -68,10 +68,10 @@ jobs:
       AGNES_API_KEY: ${{ secrets.AGNES_API_KEY }}
       AGNES_IMAGE_MODEL: "agnes-image-2.5-flash"
 
-      # ── Output — 30s initial target, vertical 1080x1920 @ 30 FPS ──
-      TARGET_SECONDS: "30"
-      ASPECT: "9:16"
-      RESOLUTION: "1080x1920"
+      # ── Output — 295s target (5s outro appended), horizontal 1920x1080 @ 30 FPS ──
+      TARGET_SECONDS: "295"
+      ASPECT: "16:9"
+      RESOLUTION: "1920x1080"
       FPS: "30"
 
       # ── Niches — CurioStick identity: Earth/space/nature mysteries ──

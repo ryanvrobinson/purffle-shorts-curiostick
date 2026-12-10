@@ -118,7 +118,7 @@ def _render(settings, tmp_path, scene_parts, *, with_captions, name):
 
 @needs_ffmpeg
 def test_supplied_subscribe_gif_is_appended_once_as_the_final_visual(settings, tmp_path, scene_parts):
-    source = Path(__file__).parents[1] / "data" / "outros" / "curiostick-subscribe.gif"
+    source = Path(__file__).parents[1] / "data" / "outros" / "curiostick-subscribe-longform.mp4"
     assert source.is_file()
     s = _settings(settings, tmp_path).with_overrides(outro_gif=str(source), end_cta="")
     video = _render(s, tmp_path, scene_parts, with_captions=True, name="with-outro")

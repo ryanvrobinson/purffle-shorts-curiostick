@@ -14,7 +14,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import youtube
-from .config import ConfigError, Settings
+from .config import ConfigError, Settings, _env
 from .history import History, now_iso
 from .llm import LLMError
 from .pipeline import Result, Studio
@@ -480,7 +480,9 @@ class SlotAutomation:
                  publish_at_override: str | None = None):
         if slot not in SLOT_TIMES:
             raise ConfigError(f"Invalid slot {slot}: choose 1 (09:00 IST), 2 (14:00 IST) or 3 (19:00 IST)")
-        self.s = settings.with_overrides(upload=False)
+# Respect UPLOAD env var; only default to False if not set
+        upload_env = _env("UPLOAD")
+        self.s = settings.with_overrides(upload=_env("UPLOAD", "false").lower() in ("true", "1", "yes"))
         self.slot = int(slot)
         self.run_date = run_date or self._today_iso()
         self.key = slot_key(self.run_date, self.slot)
