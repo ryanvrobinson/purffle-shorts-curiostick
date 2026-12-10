@@ -142,7 +142,9 @@ jobs:
           if [ "${{ inputs.publish }}" = "true" ] || [ "${{ github.event_name }}" = "schedule" ]; then ARGS+=(--publish); fi
           if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.instagram }}" = "true" ]; then ARGS+=(--instagram); fi
           if [ -n "$PUBLISH_AT_OVERRIDE" ]; then ARGS+=(--publish-at "$PUBLISH_AT_OVERRIDE"); fi
+          set -e
           python -m purffle_shorts daily "${ARGS[@]}"
+          exit $?
 
       - name: Record failure details (if run failed)
         if: failure()
@@ -150,7 +152,6 @@ jobs:
           RUN_DATE=$(TZ=Asia/Kolkata date +%F)
           echo "run_date=$RUN_DATE" >> "$GITHUB_ENV"
           echo "Slot ${{ env.SLOT }} for $RUN_DATE failed — see failure artifacts above"
-          exit 0
 
       - name: GitHub Actions summary
         if: always()

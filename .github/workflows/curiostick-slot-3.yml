@@ -131,7 +131,9 @@ jobs:
           ARGS="--slot ${{ env.SLOT }} --date $RUN_DATE --verbose"
           if [ "${{ inputs.publish }}" = "true" ] || [ "${{ github.event_name }}" = "schedule" ]; then ARGS="$ARGS --publish"; fi
           if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.instagram }}" = "true" ]; then ARGS="$ARGS --instagram"; fi
+          set -e
           python -m purffle_shorts daily $ARGS
+          exit $?
 
       - name: Record failure details (if run failed)
         if: failure()
@@ -139,8 +141,6 @@ jobs:
           RUN_DATE=$(TZ=Asia/Kolkata date +%F)
           echo "run_date=$RUN_DATE" >> "$GITHUB_ENV"
           echo "Slot ${{ env.SLOT }} for $RUN_DATE failed — see failure artifacts above"
-          exit 0
-
       - name: GitHub Actions summary
         if: always()
         run: |
@@ -195,8 +195,10 @@ jobs:
             data/logs/
             data/failures/
             data/run-summary.md
-          retention-days: 30  # KEEP_VIDEOS=true: keep MP4s, scripts, subtitles, attribution and failure reports
-                               # for 30 days (subject to GitHub Actions storage limits). MP4s are never                               # committed into Git history; see docs/retention.md.
+          retention-days: 30  # KEEP_VIDEOS=true: keep MP4s, scripts, subtitles, attribution and failure reports
+
+                               # for 30 days (subject to GitHub Actions storage limits). MP4s are never
+                               # committed into Git history; see docs/retention.md.
 
 
       - name: Verify MP4 for artifact
