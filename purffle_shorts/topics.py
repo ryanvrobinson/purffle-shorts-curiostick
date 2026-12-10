@@ -44,7 +44,7 @@ def _normalize(k: str) -> str:
     k = k.lower().strip()
     for prefix in ("trend:", "wiki:", "reddit:", "rss:", "file:", "idea:"):
         if k.startswith(prefix):
-            k = k[len(prefix):]
+            k = k[len(prefix):].strip()
             break
     return k
 
@@ -74,19 +74,20 @@ def _weighted_sources(settings: Settings) -> list[tuple[str, float]]:
 
 def from_niche(settings: Settings, history: History | None = None) -> Topic:
     niche = random.choice(settings.niches or ["interesting facts"])
-    topic = Topic(niche, "niche", key="")
+    # Use a normalized key for duplicate detection: niche:{normalized_subject}
+    key = f"niche:{_normalize(niche)}"
+    topic = Topic(niche, "niche", key=key)
     # Check if this niche topic has already been used (if history provided)
-    if history is not None:
-        norm_key = _normalize(topic.key) if topic.key else ""
-        if not norm_key and topic.subject:
-            # For empty-key topics, check if subject is already in topics_used
-            db_keys = [r.get("key", "").lower().strip() for r in history._all("SELECT key FROM topics_used")]
-            if topic.subject.lower().strip() in db_keys:
-                # Niche topic already used; pick a different one
-                alternative_niches = [n for n in settings.niches or ["interesting facts"] if n != niche]
-                if alternative_niches:
-                    niche = random.choice(alternative_niches)
-                topic = Topic(niche, "niche", key="")
+    if history is not None and history.topic_used(key):
+        # This niche has been used; pick a different one
+        alternative_niches = [n for n in settings.niches or ["interesting facts"] if n != niche]
+        if alternative_niches:
+            niche = random.choice(alternative_niches)
+            key = f"niche:{_normalize(niche)}"
+            topic = Topic(niche, "niche", key=key)
+        else:
+            # No alternative niches available; return with empty key
+            topic = Topic(niche, "niche", key="")
     return topic
 
 
@@ -318,34 +319,51 @@ def from_document(path: str | Path) -> Topic:
 
 
 def pick_topic(settings: Settings, history: History, explicit: str | None = None,
-               source: str | None = None) -> Topic:
+              source: str | None = None) -> Topic:
     if explicit:
-        return Topic(explicit, "manual")
+        topic = Topic(explicit, "manual")
+        if history is not None:
+            history.mark_topic(topic.key)
+        return topic
     if settings.offline:
-        return Topic("octopus superpowers", "manual")
+        topic = Topic("octopus superpowers", "manual")
+        if history is not None:
+            history.mark_topic(topic.key)
+        return topic
     if source in (None, "queue"):
         idea = history.claim_idea()
         if idea:
             angle = (idea.get("notes") or "").strip()
             subject = f'{idea["subject"]} (angle: {angle})' if angle else idea["subject"]
-            return Topic(subject, "idea", key=f'idea:{idea["id"]}', style=idea.get("style") or "",
-                         idea_id=idea["id"])
+            topic = Topic(subject, "idea", key=f'idea:{idea["id"]}', style=idea.get("style") or "",
+                          idea_id=idea["id"])
+            if history is not None:
+                history.mark_topic(topic.key)
+            return topic
         if source == "queue":
             log.info("The idea queue is empty; using a niche topic")
-            return from_niche(settings)
+            topic = from_niche(settings, history)
+            if history is not None and topic.key:
+                history.mark_topic(topic.key)
+            return topic
     choices = [(source, 1.0)] if source else _weighted_sources(settings)
     names, weights = zip(*choices)
     name = random.choices(names, weights=weights, k=1)[0] if sum(weights) > 0 else "niche"
-    fetch = {"file": from_file, "trending": from_trends, "wikipedia": from_wikipedia, "reddit": from_reddit,
-             "rss": from_rss}
+    fetch = {"file": from_file, "trending": from_trends, "wikipedia": from_wikipedia,
+             "reddit": from_reddit, "rss": from_rss}
     if name in fetch:
         try:
             topic = fetch[name](settings, history)
             if topic:
+                if history is not None and topic.key:
+                    history.mark_topic(topic.key)
                 return topic
             log.info("Topic source '%s' had nothing new; falling back to a niche topic", name)
         except Exception as e:
             log.warning("Topic source '%s' failed (%s); falling back to a niche topic", name, e)
     elif name != "niche":
         log.warning("Unknown topic source '%s'; using niche", name)
-    return from_niche(settings)
+    topic = from_niche(settings, history)
+    if history is not None and topic.key:
+        history.mark_topic(topic.key)
+    return topic

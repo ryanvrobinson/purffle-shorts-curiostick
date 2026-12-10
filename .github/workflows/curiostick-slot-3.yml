@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "Actually schedule the video on YouTube (default: dry run, nothing is published)"
-        type: boolean
-        default: false
+              description: "Actually schedule the video on YouTube (default: dry run, nothing is published)"
+              type: boolean
+              default: true
       instagram:
         description: "Publish this slot to Instagram Reels (default: disabled)"
         type: boolean
@@ -21,7 +21,7 @@ on:
         default: ""
 
 concurrency:
-  group: curiostick-slot-3
+  group: curiostick-all-slots
   cancel-in-progress: false
 
 permissions:

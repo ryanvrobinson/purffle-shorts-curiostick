@@ -24,7 +24,7 @@ on:
         default: ""
 
 concurrency:
-  group: curiostick-slot-2
+  group: curiostick-all-slots
   cancel-in-progress: false
 
 permissions:
