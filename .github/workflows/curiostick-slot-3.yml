@@ -57,6 +57,7 @@ jobs:
       PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
       AGNES_API_KEY: ${{ secrets.AGNES_API_KEY }}
       AGNES_IMAGE_MODEL: "agnes-image-2.5-flash"
+      OUTRO_GIF: "data/outros/curiostick-subscribe.gif"
 
       # ── Output — 30s initial target, vertical 1080x1920 @ 30 FPS ──
       TARGET_SECONDS: "30"
