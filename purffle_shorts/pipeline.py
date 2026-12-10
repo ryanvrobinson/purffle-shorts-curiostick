@@ -24,6 +24,35 @@ from .media import AI_SOURCES, MediaItem, Visuals
 from .overlays import ChatMessage, build_overlays
 from .quality import QualityGate
 from .render import extract_frame, outro_duration, render_video
+
+log = logging.getLogger("purffle")
+
+
+def verify_mp4(video_path: Path, label: str = "") -> bool:
+    """Verify that an MP4 file exists, has video stream, and is non-empty.
+
+    Returns True when the file passes all checks; logs detailed errors otherwise.
+    """
+    if not video_path or not video_path.exists():
+        log.error("%sVideo not found: %s", label, video_path)
+        return False
+    try:
+        info = ffmpeg.probe(video_path)
+    except Exception as e:
+        log.error("%sFFprobe failed for %s: %s", label, video_path, e)
+        return False
+    if not info.get("has_video"):
+        log.error("%sVideo has no video stream (only audio)", label)
+        return False
+    if not info.get("has_audio"):
+        log.warning("%sVideo has no audio stream (video-only)", label)
+    if video_path.stat().st_size == 0:
+        log.error("%sVideo is empty (0 bytes)", label)
+        return False
+    log.info("%sVideo verified: %s %dx%d %ss", label, video_path.name,
+             info.get("width", "?"), info.get("height", "?"),
+             round(info.get("duration", 0), 2))
+    return True
 from .script import (
     CARD_STYLES,
     DEFAULT_CAST,
@@ -858,9 +887,13 @@ class Studio:
         status = "scheduled" if publish else "uploaded"
         publish_iso = youtube.to_rfc3339(publish) if publish else None
         fields = dict(status=status, youtube_id=vid, uploaded_at=now_iso(), publish_at=publish_iso, error=None)
+        # Preserve the rendered MP4 when KEEP_VIDEOS is true; only delete when explicitly disabled.
         if not self.s.keep_videos:
             Path(rec["video_path"]).unlink(missing_ok=True)
             fields["video_path"] = None
+        else:
+            # Verify the MP4 still exists and is valid after YouTube upload
+            verify_mp4(Path(rec["video_path"]), "post-upload ")
         self.history.update_video(rid, **fields)
         when = f", goes public {publish.strftime('%a %d %b %H:%M %Z')}" if publish else ""
         log.info("%s: https://youtube.com/shorts/%s%s", status.capitalize(), vid, when)
@@ -952,9 +985,13 @@ class Studio:
         vid = resp.get("id")
         publish_iso = YT.to_rfc3339(publish_at)
         fields = dict(status="scheduled", youtube_id=vid, uploaded_at=now_iso(), publish_at=publish_iso)
+        # Preserve the rendered MP4 when KEEP_VIDEOS is true; only delete when explicitly disabled.
         if not self.s.keep_videos:
             Path(rec["video_path"]).unlink(missing_ok=True)
             fields["video_path"] = None
+        else:
+            # Verify the MP4 still exists and is valid after YouTube upload
+            verify_mp4(Path(rec["video_path"]), "post-upload ")
         self.history.update_video(rid, **fields)
         log.info("Scheduled: https://youtube.com/shorts/%s, public %s", vid,
                  publish_at.strftime("%a %d %b %H:%M %Z"))

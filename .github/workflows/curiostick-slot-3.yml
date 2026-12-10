@@ -195,6 +195,36 @@ jobs:
             data/logs/
             data/failures/
             data/run-summary.md
+          retention-days: 30  # KEEP_VIDEOS=true: keep MP4s, scripts, subtitles, attribution and failure reports
+                               # for 30 days (subject to GitHub Actions storage limits). MP4s are never                               # committed into Git history; see docs/retention.md.
+
+
+      - name: Verify MP4 for artifact
+        if: always()
+        run: |
+          set -e
+          # Find the most recently created MP4 in output_videos
+          MP4=$(find output_videos -name "*.mp4" -type f | head -1 || true)
+          if [ -z "$MP4" ]; then
+            echo "::error ::No MP4 video found in output_videos/ directory"
+            exit 1
+          fi
+          echo "Found MP4: $MP4"
+          # Verify the MP4 is valid using ffprobe
+          ffprobe -v error -show_format -show_streams "$MP4" > /dev/null 2>&1 || {
+            echo "::error ::FFprobe failed to read the MP4 video"
+            exit 1
+          }
+          echo "MP4 verification passed: $MP4"
+          # Write the MP4 path to a file for reference in subsequent steps
+          echo "mp4_path=$MP4" >> $GITHUB_ENV
+        with:
+          name: curiostick-slot-3-output-${{ github.run_id }}
+          path: |
+            output_videos/
+            data/logs/
+            data/failures/
+            data/run-summary.md
           retention-days: 30  # KEEP_VIDEOS=true: keep MP4s, scripts, subtitles, attribution and failure reports
                                # for 30 days (subject to GitHub Actions storage limits). MP4s are never
                                # committed into Git history; see docs/retention.md.

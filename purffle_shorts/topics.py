@@ -88,6 +88,9 @@ def from_niche(settings: Settings, history: History | None = None) -> Topic:
         else:
             # No alternative niches available; return with empty key
             topic = Topic(niche, "niche", key="")
+    # Mark the selected topic as used in history (if history provided)
+    if history is not None and topic.key:
+        history.mark_topic(topic.key)
     return topic
 
 
@@ -101,7 +104,10 @@ def from_file(settings: Settings, history: History) -> Topic | None:
             continue
         key = f"file:{line}"
         if not history.topic_used(key):
-            return Topic(line, "file", key=key)
+            topic = Topic(line, "file", key=key)
+            if history is not None:
+                history.mark_topic(topic.key)
+            return topic
     log.info("All topics in %s have been used", p)
     return None
 
@@ -125,7 +131,10 @@ def from_trends(settings: Settings, history: History) -> Topic | None:
                  "url": n.findtext("ht:news_item_url", namespaces=ns) or ""}
                 for n in news_items]
         refs = [ref for ref in refs if ref["url"]]
-        return Topic(title, "trending", key=key, context="\n".join(news[:3]), source_references=refs)
+        topic = Topic(title, "trending", key=key, context="\n".join(news[:3]), source_references=refs)
+        if history is not None:
+            history.mark_topic(topic.key)
+        return topic
     return None
 
 
@@ -151,6 +160,8 @@ def from_wikipedia(settings: Settings, history: History) -> Topic | None:
                      "url": f"https://{lang}.wikipedia.org/wiki/{quote(pages[0]['title'].replace(' ', '_'))}"}]
         return Topic(f"On this day in {year}: {text}", "wikipedia", key=key, context=extract[:1500],
                      source_references=refs)
+        if history is not None:
+            history.mark_topic(topic.key)
     return None
 
 
@@ -168,6 +179,8 @@ def from_reddit(settings: Settings, history: History) -> Topic | None:
         link = (entry.findtext("a:link", default="", namespaces=ns) or "").strip()
         return Topic(title, "reddit", key=key, context=raw,
                      source_references=[{"title": title, "url": link}] if link else [])
+        if history is not None:
+            history.mark_topic(topic.key)
     return None
 
 
@@ -201,6 +214,8 @@ def from_rss(settings: Settings, history: History) -> Topic | None:
                 continue
             return Topic(title, "rss", key=key, context=summary[:2500],
                          source_references=[{"title": title, "url": link}] if link else [])
+        if history is not None:
+            history.mark_topic(topic.key)
     return None
 
 
