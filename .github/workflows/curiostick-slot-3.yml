@@ -203,22 +203,24 @@ jobs:
 
 
       - name: Verify MP4 for artifact
-        if: always()
+        if: success()
         run: |
           set -e
-          # Find the most recently created MP4 in output_videos
-          MP4=$(find output_videos -name "*.mp4" -type f | head -1 || true)
+          # Select the newest final render (short.mp4 for 9:16 slots), never work/ fragments;
+          # a genuine render failure already fails the workflow above, so this step only
+          # runs after a successful render and must not add a confusing secondary error.
+          MP4=$(ls -t output_videos/*/short.mp4 output_videos/*/video.mp4 2>/dev/null | head -1 || true)
           if [ -z "$MP4" ]; then
-            echo "::error ::No MP4 video found in output_videos/ directory"
+            echo "::error ::No final MP4 found in output_videos/ after a successful render"
             exit 1
           fi
           echo "Found MP4: $MP4"
           # Verify the MP4 is valid using ffprobe
           ffprobe -v error -show_format -show_streams "$MP4" > /dev/null 2>&1 || {
-            echo "::error ::FFprobe failed to read the MP4 video"
+            echo "::error ::FFprobe failed to read the MP4 video: $MP4"
             exit 1
           }
           echo "MP4 verification passed: $MP4"
           # Write the MP4 path to a file for reference in subsequent steps
-          echo "mp4_path=$MP4" >> $GITHUB_ENV
+          echo "mp4_path=$MP4" >> "$GITHUB_ENV"
                                # committed into Git history; see docs/retention.md.
