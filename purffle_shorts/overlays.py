@@ -328,8 +328,8 @@ class CapStyle:
 CAPTION_STYLES = {
     "kinetic": CapStyle(fill="#FFF7E8", active="#FF7A18", stroke="#080808", stroke_ratio=0.09,
                         active_scale=1.14, pop=True),
-    "lobster": CapStyle(fill="#FFFFFF", active="#E8FF00", stroke="#080808", stroke_ratio=0.09,
-                        active_scale=1.14, pop=True, shadow=True, italic=True),
+    "lobster": CapStyle(fill="#FFFFFF", active="#FFD21A", stroke="#000000", stroke_ratio=0.10,
+                        active_scale=1.14, pop=False, shadow=True, italic=False, font="sans"),
     "bold": CapStyle(fill="#FFFFFF", active="#E8FF00", stroke="#080808", stroke_ratio=0.10),
     "boxed": CapStyle(active="#FFFFFF", box=None, active_scale=1.0, stroke_ratio=0.07),
     "neon": CapStyle(active="#39FF14", glow="#00E5FF", stroke="#001018", stroke_ratio=0.05, shadow=False),
@@ -444,7 +444,9 @@ class PillowCaptions:
         return self._tracked(word, font, size)
 
     def emphasis_color(self, style: CapStyle) -> str:
-        return self.design.emphasis or style.active or self.design.signal
+        # The style's own emphasis colour wins (e.g. lobster's #FFD21A), then the
+        # shared design emphasis, then the signal colour as a last resort.
+        return style.active or self.design.emphasis or self.design.signal
 
     def _scrim_alpha(self, size: int) -> int:
         """0 when no backing should be drawn, else the alpha of the charcoal scrim."""

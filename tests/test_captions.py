@@ -28,11 +28,13 @@ def test_kinetic_uses_cream_text_and_orange_active_word(settings):
     assert settings.caption_style == "kinetic"
 
 
-def test_lobster_style_uses_white_yellow_and_italic():
+def test_lobster_style_uses_white_gold_no_italic():
     style = CAPTION_STYLES["lobster"]
     assert style.fill == "#FFFFFF"
-    assert style.active == "#E8FF00"
-    assert style.italic is True
+    assert style.active == "#FFD21A"          # restrained golden-yellow emphasis
+    assert style.italic is False              # clean, not italic
+    assert style.pop is False                 # no bounce
+    assert style.stroke == "#000000"          # strong black outline
 
 
 def test_dust_exit_adds_fading_frames(settings, tmp_path):
