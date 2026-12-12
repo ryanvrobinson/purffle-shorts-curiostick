@@ -27,6 +27,7 @@ from pathlib import Path
 from . import __version__
 from .config import ASPECTS, Settings, aspect_resolution, clamp_target_seconds
 from .history import now_iso
+from .llm import LLMError
 
 log = logging.getLogger("purffle")
 
@@ -497,6 +498,24 @@ def _handler(app: StudioServer, bound_host: str):
                 return self._json({"job": app.submit("plan", body, label).id})
             if path == "/api/stats":
                 return self._json({"job": app.submit("stats", {}, "Refresh channel stats").id})
+            if path == "/api/research/import":
+                text = str(body.get("text") or "")
+                from .outlier_lab import parse_outlier_csv
+                res = parse_outlier_csv(text)
+                return self._json({"rows": res.rows, "skipped": res.skipped,
+                                   "errors": res.errors, "topics": res.topics})
+            if path == "/api/research/draft":
+                row = body.get("row")
+                kind = str(body.get("kind") or "idea")
+                if not isinstance(row, dict) or not str(row.get("title") or "").strip():
+                    return self._json({"error": "provide a video row with a title"}, 400)
+                try:
+                    llm = app.studio.llm
+                except LLMError:
+                    return self._json(
+                        {"error": "No LLM is configured; add an API key to .env to draft."}, 400)
+                from .outlier_lab import draft_from_row
+                return self._json({"kind": kind, "draft": draft_from_row(llm, row, kind)})
             if path == "/api/ideas":
                 subject = str(body.get("subject") or "").strip()
                 if not subject:

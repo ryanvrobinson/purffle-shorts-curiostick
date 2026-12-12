@@ -23,6 +23,7 @@ const I = {
   film: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4M3 16h4M17 8h4M17 16h4"/></svg>',
   doc: '<svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg>',
   bulb: '<svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2V16h5v-.1c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z"/></svg>',
+  research: '<svg viewBox="0 0 24 24"><path d="M12 2l-4 6 8 2.5-8 2.5-8-2.5 4-6zM12 18l4-6-8-2.5 8-2.5 8 2.5z"/></svg>',
   scissors: '<svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.6 7.6 20 18M8.6 16.4 20 6"/></svg>',
   chart: '<svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
   refresh: '<svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5"/></svg>',
@@ -149,7 +150,7 @@ function status() {
   ib.textContent = i.ideas;
 }
 
-const VIEWS = { create: viewCreate, library: viewLibrary, queue: viewQueue, ideas: viewIdeas, clip: viewClip, channel: viewChannel, system: viewSystem };
+const VIEWS = { create: viewCreate, library: viewLibrary, queue: viewQueue, ideas: viewIdeas, research: viewResearch, clip: viewClip, channel: viewChannel, system: viewSystem };
 function route() {
   const v = (location.hash || "#create").slice(1).split("/")[0];
   S.view = VIEWS[v] ? v : "create";
@@ -714,6 +715,71 @@ async function viewIdeas() {
   };
 }
 async function refreshInfo() { try { S.info = await get("/api/info"); status(); } catch { /* ignore */ } }
+
+async function viewResearch() {
+  const main = $("#main");
+  let rows = [], topics = [];
+  main.innerHTML = `
+  <div class="page-head"><div><h1>Research</h1><p>Import an Outlier Lab "Saved outliers" export CSV. Videos are listed and sorted by outlier score. Descriptions/tags/hashtags show only if the export has them. Draft an original idea, hook or script from any row — only when you click. Nothing is published automatically.</p></div></div>
+  <section class="card"><h2>1 · Import CSV</h2>
+    <div class="field"><label>Paste the Outlier Lab Export CSV</label><textarea id="csv-in" rows="5" placeholder="video_id,title,url,channel,...,outlier_score_vs_median,tags,…"></textarea></div>
+    <div class="actions end"><button class="btn primary" id="csv-go" type="button">${I.research}Import</button></div>
+    <div id="csv-msg" class="hint"></div>
+  </section>
+  <section class="card" id="research-list" hidden>
+    <h2>2 · Outliers (by score)</h2>
+    <div id="research-topics" class="hint"></div>
+    <div id="research-table"></div>
+  </section>`;
+  if (S.view !== "research") return;
+  function renderResearch() {
+    const t = $("#research-topics");
+    t.innerHTML = topics.length ? "<b>Recurring topics:</b> " + topics.map(([w, n]) =>
+      `<span class="chip">${esc(w)} (${n})</span>`).join(" ") : "";
+    const table = $("#research-table");
+    table.innerHTML = rows.length ? `
+      <table><thead><tr><th>Score</th><th>Title</th><th>Channel</th><th class="num">Views</th><th class="num">Likes</th><th>Tags / Hashtags</th><th>Draft</th></tr></thead>
+      <tbody>${rows.map(r => `
+        <tr><td class="num">${fmtNum(r.outlier_score_vs_median ?? "–")}</td>
+        <td><b>${esc(r.title)}</b>${r.url ? `<br><small class="muted">${esc(r.url)}</small>` : ""}</td>
+        <td>${esc(r.channel || "–")}</td>
+        <td class="num">${fmtNum(r.views)}</td><td class="num">${fmtNum(r.likes)}</td>
+        <td>${esc(r.tags || (r.hashtags.length ? r.hashtags.join(" ") : "–"))}</td>
+        <td><button class="btn sm" type="button" data-draft="idea" data-id="${r.video_id}">${I.pen}Idea</button>
+        <button class="btn sm" type="button" data-draft="hook" data-id="${r.video_id}">${I.pen}Hook</button>
+        <button class="btn sm" type="button" data-draft="script" data-id="${r.video_id}">${I.film}Script</button>
+        <div class="draft-out" id="draft-${r.video_id}"></div></td></tr>`).join("")}</tbody></table>` : `<div class="empty">No outliers yet. Import a CSV above.</div>`;
+    paint(main);
+  }
+  $("#csv-go").onclick = async () => {
+    try {
+      const data = await post("/api/research/import", { text: $("#csv-in").value });
+      rows = data.rows || []; topics = data.topics || [];
+      if (data.errors.length) $("#csv-msg").innerHTML = data.errors.map(e => `<span class="bad">${esc(e)}</span>`).join(" ");
+      else $("#csv-msg").innerHTML = `Imported ${rows.length} row(s)${data.skipped ? ` (${data.skipped} skipped)` : ""}.`;
+      $("#research-list").hidden = !rows.length;
+      renderResearch();
+    } catch (e) { toast(esc(e.message), "bad"); }
+  };
+  renderResearch();
+  main.onclick = async e => {
+    const b = e.target.closest("[data-draft]");
+    if (!b) return;
+    const kind = b.dataset.draft, id = b.dataset.id;
+    const row = rows.find(r => r.video_id === id);
+    if (!row) return;
+    const out = $(`#draft-${id}`);
+    const before = b.textContent;
+    b.disabled = true; b.textContent = "working…";
+    try {
+      const data = await post("/api/research/draft", { row, kind });
+      out.insertAdjacentHTML("beforeend",
+        `<div class="card"><div class="hint">${esc(data.kind)}:</div><div style="white-space:pre-wrap">${esc(data.draft || "")}</div></div>`);
+      toast(`${kind} drafted`, "ok");
+    } catch (err) { toast(esc(err.message), "bad"); }
+    finally { b.disabled = false; b.textContent = before; }
+  };
+}
 
 // ------------------------------------------------------------------ CLIP
 function viewClip() {
