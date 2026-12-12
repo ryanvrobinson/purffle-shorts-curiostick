@@ -815,7 +815,7 @@ class SlotAutomation:
                 video_result=result, quality_report=quality_report, dry_run=True)
 
         # 6. Non-interactive scheduled upload: private + future publishAt.
-        if self.slot in (1, 2) and publish_at <= datetime.now(publish_at.tzinfo) + timedelta(minutes=5):
+        if self.slot in (1, 2) and publish_at < now - timedelta(minutes=5):
             error = (
                 f"Slot {self.slot} target {publish_at.isoformat()} is no longer safely in the future; "
                 "rendered video retained for explicit manual rescheduling"
@@ -834,6 +834,13 @@ class SlotAutomation:
                 ok=False, slot=self.slot, run_date=self.run_date, key=self.key,
                 publish_at_utc=publish_at_utc, publish_at_ist=publish_at.isoformat(),
                 video_result=result, quality_report=quality_report, error=error)
+
+        # Keep publishAt a valid future time when the slot moment has arrived (e.g. a run
+        # timed exactly at 14:00 IST): schedule one minute out so YouTube accepts a future
+        # publishAt, keeping the upload private with a scheduled publishAt.
+        if publish_at <= now:
+            publish_at = now + timedelta(minutes=1)
+            publish_at_utc = youtube.to_rfc3339(publish_at)
 
         try:
             status = self.studio.upload_scheduled(

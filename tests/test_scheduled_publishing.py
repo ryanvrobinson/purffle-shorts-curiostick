@@ -702,7 +702,7 @@ EXPECTED_WORKFLOWS = {
         "publish_utc": "03:30", "publish_ist": "09:00 AM",
     },
     ".github/workflows/curiostick-slot-2.yml": {
-        "slot": "2", "cron": "30 5 * * *",
+        "slot": "2", "cron": "30 8 * * *",
         "publish_utc": "08:30", "publish_ist": "2:00 PM",
     },
     ".github/workflows/curiostick-slot-3.yml": {

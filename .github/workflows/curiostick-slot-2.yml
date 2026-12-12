@@ -2,8 +2,10 @@ name: CurioStick Shorts — Slot 2 (2:00 PM IST)
 
 on:
   schedule:
-    # 05:30 UTC = 11:00 IST. Start three hours before the 14:00 IST target.
-    - cron: '30 5 * * *'
+    # 08:30 UTC = 14:00 IST. Generates, quality-checks and schedules the slot-2 Short
+    # to go public at 14:00 IST (the slot hour). Runs at the slot time so the video
+    # goes live at 14:00 IST rather than hours ahead.
+    - cron: '30 8 * * *'
   workflow_dispatch:
     inputs:
       publish:
@@ -41,7 +43,7 @@ jobs:
       OUTRO_GIF: "data/outros/curiostick-subscribe.gif"
       ALIGN: "faster-whisper"
       CAPTION_STYLE: "lobster"
-      CAPTION_POSITION: "center"
+      CAPTION_POSITION: "lower"
       CAPTION_EMPHASIS: "auto"
       CAPTION_MAX_WORDS: "3"
       # ── LLM — NVIDIA (Nemotron, OpenAI-compatible) ──
