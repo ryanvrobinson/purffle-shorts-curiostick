@@ -154,12 +154,17 @@ def get_credentials(settings: Settings, interactive: bool = True, extra_scopes: 
     scopes = list(dict.fromkeys(scopes_for(settings) + list(extra_scopes or [])))
     token = Path(settings.token_file)
     creds = None
+    failure_reason = ""
+
     if token.exists():
+        # Read as utf-8-sig so a leading BOM (e.g. from PowerShell Get-Content
+        # piped into `gh secret set`) does not make a valid token look malformed.
         try:
-            creds = Credentials.from_authorized_user_file(str(token))
-        except ValueError:
-            # Malformed token JSON (missing client_id, client_secret, refresh_token, etc.)
-            # Quarantine the invalid file and fall through to re-authorization
+            import json
+            data = token.read_text(encoding="utf-8-sig")
+            creds = Credentials.from_authorized_user_info(json.loads(data))
+        except (ValueError, json.JSONDecodeError) as e:  # malformed token JSON
+            failure_reason = f"token file '{token.name}' is malformed ({e}); "
             import time
             backup_name = f"{token.name}.bak.malformed.{int(time.time())}"
             backup = token.parent / backup_name
@@ -171,15 +176,19 @@ def get_credentials(settings: Settings, interactive: bool = True, extra_scopes: 
             creds = None
     else:
         creds = _load_legacy_pickle()
+
     if creds is not None and not creds.has_scopes(scopes):
         log.info("Saved YouTube authorization lacks required scopes; asking again")
+        failure_reason += f"token lacks required scopes ({', '.join(scopes)}); "
         creds = None
+
     if creds is not None and not creds.valid and creds.expired and creds.refresh_token:
         try:
             creds.refresh(Request())
         except RefreshError as e:
             err_text = str(e).lower()
             if _INVALID_GRANT in err_text:
+                failure_reason += "refresh token revoked (invalid_grant); code cannot repair this — "
                 log.error(
                     "YouTube refresh token is revoked or invalid (invalid_grant). "
                     "Re-authorization is required: run 'purffle-shorts auth' with credentials.json, "
@@ -187,14 +196,20 @@ def get_credentials(settings: Settings, interactive: bool = True, extra_scopes: 
                     "Code cannot repair a revoked refresh token."
                 )
             else:
+                failure_reason += f"token refresh failed ({e}); "
                 log.warning("Refreshing YouTube token failed (%s); re-authorization needed", e)
             creds = None
         except Exception as e:
+            failure_reason += f"token refresh failed ({e}); "
             log.warning("Refreshing YouTube token failed (%s); re-authorization needed", e)
             creds = None
+
     if creds is None or not creds.valid:
         if not interactive:
-            raise NotAuthorized("YouTube is not authorized (or needs a new permission). Run:  purffle-shorts auth")
+            hint = failure_reason.rstrip("; ") if failure_reason else "no valid credentials"
+            raise NotAuthorized(
+                f"YouTube is not authorized ({hint}). Run:  purffle-shorts auth"
+            )
         secrets = Path(settings.client_secrets)
         if not secrets.exists():
             raise NotAuthorized(

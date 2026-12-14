@@ -42,9 +42,7 @@ from unittest.mock import patch
 
 import pytest
 
-from purffle_shorts import youtube as Y
-from purffle_shorts.config import Settings
-from purffle_shorts.youtube import get_credentials
+from purffle_shorts.youtube import get_credentials, NotAuthorized
 
 
 def _write_malformed_token(token_path: Path, content: str) -> None:
@@ -175,3 +173,97 @@ def test_newly_saved_token_reloads_successfully():
 
     # Clean up
     token_path.unlink(missing_ok=True)
+
+
+class _FakeCreds:
+    """Stand-in Credentials whose attributes the test controls."""
+
+    def __init__(self, *, valid=True, expired=False, refresh_token="1//rt",
+                 scopes_ok=True, refresh_raises=None):
+        self.valid = valid
+        self.expired = expired
+        self.refresh_token = refresh_token
+        self._scopes_ok = scopes_ok
+        self._refresh_raises = refresh_raises
+
+    def has_scopes(self, scopes):
+        return self._scopes_ok
+
+    def refresh(self, request):
+        if self._refresh_raises:
+            raise self._refresh_raises
+
+    def to_json(self):
+        return '{"token": "x"}'
+
+    @staticmethod
+    def from_authorized_user_info(info, scopes=None):
+        return _FakeCreds()
+
+
+def _patch_credentials(monkeypatch, make):
+    import google.oauth2.credentials as gc
+
+    class _Wrapped(_FakeCreds):
+        @staticmethod
+        def from_authorized_user_info(info, scopes=None):
+            return make()
+
+    monkeypatch.setattr(gc, "Credentials", _Wrapped)
+
+
+def _token_file(tmp_path) -> Path:
+    token = tmp_path / "token.json"
+    token.write_text(json.dumps({
+        "token": "ya29.a", "client_id": "cid", "client_secret": "secret",
+        "refresh_token": "1//rt", "token_uri": "https://oauth2.googleapis.com/token",
+        "scopes": ["https://www.googleapis.com/auth/youtube.upload"],
+    }))
+    return token
+
+
+def test_bom_token_loads_successfully(tmp_path, monkeypatch):
+    """A token.json with a leading BOM (PowerShell Get-Content/gh secret set)
+    must still load as valid credentials, not be quarantined as malformed."""
+    token = _token_file(tmp_path)
+    data = token.read_text(encoding="utf-8")
+    token.write_text("\ufeff" + data, encoding="utf-8")  # BOM prefix
+
+    def make():
+        return _FakeCreds(valid=True, expired=False)
+    _patch_credentials(monkeypatch, make)
+
+    s = Settings(token_file=str(token))
+    # Must not raise: valid token loaded despite BOM.
+    get_credentials(s, interactive=False)
+
+
+def test_missing_scopes_raises_not_authorized(monkeypatch, tmp_path):
+    """A token that lacks the required scopes produces a scoped NotAuthorized."""
+    _token_file(tmp_path)
+
+    def make():
+        return _FakeCreds(valid=True, expired=False, scopes_ok=False)
+    _patch_credentials(monkeypatch, make)
+
+    s = Settings(token_file=str(tmp_path / "token.json"))
+    with pytest.raises(NotAuthorized, match="lacks required scopes"):
+        get_credentials(s, interactive=False)
+
+
+def test_invalid_grant_raises_not_authorized(monkeypatch, tmp_path):
+    """An invalid_grant refresh failure produces a scoped NotAuthorized and
+    tells the user the refresh token is revoked (code cannot repair it)."""
+    _token_file(tmp_path)
+    from google.auth.exceptions import RefreshError
+
+    def make():
+        return _FakeCreds(
+            valid=False, expired=True, refresh_token="1//rt",
+            refresh_raises=RefreshError("invalid_grant: Token has been revoked."),
+        )
+    _patch_credentials(monkeypatch, make)
+
+    s = Settings(token_file=str(tmp_path / "token.json"))
+    with pytest.raises(NotAuthorized, match="invalid_grant"):
+        get_credentials(s, interactive=False)
