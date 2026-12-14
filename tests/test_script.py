@@ -389,3 +389,13 @@ def test_narration_duration_still_too_long_after_reduction_raises():
     assert total_still_long > max_dur
     print(f"Still too long: {total_still_long}s > {max_dur}s")
 
+
+def test_research_summary_reaches_script_prompt():
+    """The cached research summary is folded into the script-writing prompt."""
+    from purffle_shorts.script import build_prompt
+    s = Settings()
+    context = ("Research summary: Zack D. Films (2,000,000 subs; median 50,000 views); "
+               "top Shorts: 'Extinct bird found' (~1,000 views/day, 2.0x median)")
+    _, user = build_prompt("extinct birds", "facts", s, [], context=context)
+    assert context in user
+

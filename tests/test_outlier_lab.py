@@ -1,5 +1,17 @@
 from purffle_shorts.outlier_lab import parse_outlier_csv
 
+import json
+import os
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+from purffle_shorts.config import Settings
+from purffle_shorts.outlier_lab import (
+    Researcher, cache_age_days, is_fresh, load_latest, research_context,
+    research_summary, subscriber_ok,
+)
+
 CSV = """video_id,title,url,channel,channel_id,format,duration_sec,published,views,likes,comments,tags,outlier_score_vs_median,score_vs_average
 abc123,The octopus has three hearts but never sleeps,https://youtu.be/abc123,CurioFacts,UCx,longform,240,2026-01-01,98000,4200,120,#nature #octopus,8.4,6.1
 def456,Deep ocean discoveries and mysteries,https://youtu.be/def456,OceanDaily,UCy,longform,300,2026-02-01,450000,19000,800,#deep-ocean #mystery,12.0,9.3
@@ -37,3 +49,115 @@ def test_parse_skips_rows_without_title_or_id():
     res = parse_outlier_csv("video_id,title\nabc123,\n,Deep ocean\n")
     assert res.skipped == 2
     assert res.rows == []
+
+
+def test_subscriber_threshold():
+    assert subscriber_ok(49_999) is False
+    assert subscriber_ok(50_000) is True
+    assert subscriber_ok(50_001) is True
+    assert subscriber_ok(None) is False
+    assert subscriber_ok("") is False
+
+
+def test_report_missing_stale_fresh(tmp_path):
+    p = tmp_path / "latest.json"
+    assert is_fresh(p) is False            # missing
+    assert load_latest(p) is None
+    p.write_text('{"date": "2026-12-14"}', encoding="utf-8")
+    assert is_fresh(p) is True             # fresh
+    assert load_latest(p)["date"] == "2026-12-14"
+    old = time.time() - 8 * 86400          # stale: 8 days ago
+    os.utime(p, (old, old))
+    assert is_fresh(p) is False
+
+
+def test_research_summary_token_cap():
+    report = {
+        "channels": [
+            {
+                "channel": "Zack D. Films",
+                "subscriber_ok": True,
+                "subscribers": 2_000_000,
+                "median_views": 50_000,
+                "shorts": [
+                    {"title": "A surprising extinct bird discovery", "views_per_day": 1200.0, "vs_channel_median": 2.4},
+                    {"title": "The ocean mystery nobody explains", "views_per_day": 900.0, "vs_channel_median": 1.8},
+                ],
+            }
+        ]
+    }
+    summary = research_summary(report)
+    assert summary
+    assert len(summary.split()) <= 300  # compact prompt budget
+    assert "Zack D. Films" in summary
+def test_research_context_missing_and_used(tmp_path):
+    s = Settings(data_dir=str(tmp_path))
+    summary, msg = research_context(s)
+    assert summary == ""
+    assert msg == "research: fallback (missing report)"
+    p = tmp_path / "data" / "research" / "latest.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text('{"channels": [], "date": "2026-12-14"}', encoding="utf-8")
+    summary, msg = research_context(s)
+    assert summary == ""
+    assert msg == "research: fallback (empty report)"
+    report = {
+        "channels": [
+            {
+                "channel": "Zack D. Films",
+                "subscriber_ok": True,
+                "subscribers": 2000000,
+                "median_views": 50000,
+                "shorts": [{"title": "Extinct bird found", "views_per_day": 1000.0, "vs_channel_median": 2.0}],
+            }
+        ],
+        "date": "2026-12-14",
+    }
+    p.write_text(json.dumps(report), encoding="utf-8")
+    summary, msg = research_context(s)
+    assert summary
+    assert msg == "research: used 2026-12-14"
+
+
+def test_set_thumbnail_called_once_after_processing(tmp_path, monkeypatch):
+    from purffle_shorts.thumbnail import set_thumbnail
+    captured = {"set": None}
+
+    class FakeThumbnail:
+        def __init__(self):
+            self.calls = []
+        def set(self, **kwargs):
+            captured["set"] = kwargs
+            self.calls.append(kwargs)
+            return self
+        def execute(self):
+            return {}
+
+    class FakeVideos:
+        def list(self, **kwargs):
+            return self
+        def execute(self):
+            return {"items": [{"processingDetails": {"processingStatus": "succeeded"}}]}
+
+    class FakeYT:
+        def __init__(self):
+            self._thumb = FakeThumbnail()
+        def videos(self):
+            return FakeVideos()
+        def thumbnails(self):
+            return self._thumb
+
+    fake = FakeYT()
+    monkeypatch.setattr("purffle_shorts.youtube.service",
+                        lambda settings, interactive=False: fake)
+    monkeypatch.setattr("purffle_shorts.thumbnail.time.sleep", lambda *a, **k: None)
+
+    s = Settings()
+    thumb = tmp_path / "thumbnail.jpg"
+    thumb.write_bytes(b"\xff\xd8\xff\xe0 fake jpeg")
+    ok = set_thumbnail(s, "vid123", thumb)
+    assert ok is True
+    assert captured["set"] is not None
+    assert captured["set"]["videoId"] == "vid123"
+    assert captured["set"]["media_body"] is not None
+    assert len(fake.thumbnails().calls) == 1

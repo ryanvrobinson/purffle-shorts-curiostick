@@ -463,6 +463,7 @@ class SlotRunResult:
     skip_reason: str = ""
     dry_run: bool = False
     error: str = ""
+    stage: str = ""  # auth | script | render | qc | upload | schedule
 
 
 class SlotAutomation:
@@ -732,9 +733,36 @@ class SlotAutomation:
             instagram_status="pending" if self.publish_instagram else "not_requested",
         )
 
-        # 3. Generate the video (topic, script, voice, footage, render).
+        # Before any rendering: prove YouTube authorization non-interactively so a
+        # missing or revoked token fails in seconds with the re-auth command instead
+        # of after a costly render. Dry runs never touch YouTube and skip this.
+        if not self.dry_run:
+            try:
+                youtube.service(self.s, interactive=False)
+            except youtube.NotAuthorized as e:
+                error = f"YouTube is not authorized ({e}) — re-auth with: purffle-shorts auth"
+                log.error(error)
+                self.history.record_slot(self.key, self.run_date, self.slot, publish_at_utc,
+                                         "failed", error=error)
+                self.history.update_slot_progress(
+                    self.key, generation_status="failed", render_status="not_started",
+                    youtube_upload_status="not_attempted", youtube_schedule_status="failed",
+                )
+                self.history.record_failure(
+                    self.run_date, self.slot, self.key, None, "auth", error,
+                    recoverable=False,
+                )
+                return SlotRunResult(
+                    ok=False, slot=self.slot, run_date=self.run_date, key=self.key,
+                    publish_at_utc=publish_at_utc, publish_at_ist=publish_at.isoformat(),
+                    error=error, stage="auth",
+                )
+
+        # 3. Generate the video (topic, script, voice, footage, captions, render).
+        # upload=False: generation never touches YouTube. Upload happens only via
+        # upload_scheduled, after the quality gate, in a separate non-interactive step.
         try:
-            result = self.studio.make()
+            result = self.studio.make(upload=False)
         except Exception as e:  # setup problems (no LLM, no auth) stop this slot cleanly
             error = f"Video generation failed: {e}"
             log.error(error)
@@ -773,6 +801,15 @@ class SlotAutomation:
         self.history.update_slot_progress(
             self.key, generation_status="succeeded", render_status="succeeded",
         )
+
+        # Remember what this run rendered so the workflow can verify the MP4 only
+        # when a video was actually produced (skipped/dry-run slots render nothing).
+        if result.ok and result.video:
+            try:
+                (self.s.data_path / "last_rendered_video.txt").write_text(
+                    str(result.video), encoding="utf-8")
+            except OSError:
+                pass
 
         # 4. Quality gate: a failed gate blocks publishing and is recorded.
         quality_report = None

@@ -200,14 +200,14 @@ class Settings:
     hook_overlay: bool = True
     watermark: str = ""               # blank = channel name; "none" = off
     end_cta: str = "Follow for more!"
-    caption_style: str = "kinetic"    # kinetic|bold|boxed|neon|clean|karaoke|minimal
+    caption_style: str = "highlight"    # kinetic|bold|boxed|neon|clean|karaoke|minimal|highlight
     caption_position: str = "lower"  # upper|center|lower
     caption_exit: str = "auto"        # auto|none|dust|dissolve
     caption_exit_seconds: float = 0.18
     caption_reduced_effects: bool = False
     caption_font: str = ""
     caption_fontsize: int = 0         # 0 = auto
-    caption_max_words: int = 3
+    caption_max_words: int = 6
     caption_uppercase: bool = True
     # --- premium caption design (see overlays.CaptionDesign; all optional, all backwards compatible) ---
     caption_font_family: str = ""     # inter|sans|... ; blank = follow the style (Anton for kinetic)

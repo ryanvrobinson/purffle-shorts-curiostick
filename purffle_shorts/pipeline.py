@@ -21,6 +21,7 @@ from .config import Settings, duration_window, short_duration_bounds
 from .history import History, now_iso
 from .llm import LLM, LLMConfigError, LLMNotConfigured
 from .media import AI_SOURCES, MediaItem, Visuals
+from .outlier_lab import research_context
 from .overlays import ChatMessage, build_overlays
 from .quality import QualityGate
 from .render import extract_frame, outro_duration, render_video
@@ -268,8 +269,15 @@ class Studio:
             insights = analytics.insights(self.history) if s.learn_from_stats else ""
             llm = self._llm_or_none()
             script_started = time.perf_counter()
+            # Research summary (zero API calls: read from the cached report). Never
+            # fails a run over research; logs which report was used or why it fell back.
+            research_summary, research_log = research_context(s)
+            log.info(research_log)
+            context = pick.context
+            if research_summary:
+                context = (context + "\n\n" + research_summary) if context else research_summary
             script = write_script(llm, pick.subject, s, source=pick.source, avoid=self.history.recent_titles(),
-                                  context=pick.context, style=style or pick.style or None, insights=insights)
+                                  context=context, style=style or pick.style or None, insights=insights)
             script_took = time.perf_counter() - script_started
             log.info("Initial script generation: %.2fs", script_took)
 
@@ -703,6 +711,15 @@ class Studio:
                 "verification_report": script.verification_report,
                 "parent_id": parent_id, "created_at": now_iso(),
             }
+            # Custom thumbnail: Agnes documentary still + locally drawn white/gold words.
+            # Non-fatal: a missing thumbnail never blocks the video.
+            try:
+                from .thumbnail import generate_thumbnail
+                thumb = generate_thumbnail(s, script, folder / "thumbnail.jpg")
+                if thumb:
+                    meta["thumbnail_path"] = str(thumb)
+            except Exception as e:  # pragma: no cover - thumbnail must never fail a run
+                log.warning("Thumbnail generation skipped: %s", redact(e))
             (folder / "metadata.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
 
             # Save attribution/credits file alongside the video.
@@ -983,6 +1000,14 @@ class Studio:
             return "failed"
 
         vid = resp.get("id")
+        # Custom thumbnail once the video has finished processing (Shorts requirement).
+        try:
+            from .thumbnail import set_thumbnail
+            thumb = Path(rec["folder"]) / "thumbnail.jpg" if rec.get("folder") else None
+            if thumb and thumb.exists():
+                set_thumbnail(self.s, vid, thumb)
+        except Exception as e:  # pragma: no cover - thumbnail must never fail an upload
+            log.warning("Thumbnail set skipped: %s", redact(e))
         publish_iso = YT.to_rfc3339(publish_at)
         fields = dict(status="scheduled", youtube_id=vid, uploaded_at=now_iso(), publish_at=publish_iso)
         # Preserve the rendered MP4 when KEEP_VIDEOS is true; only delete when explicitly disabled.

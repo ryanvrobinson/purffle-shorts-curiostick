@@ -4,7 +4,7 @@ on:
   schedule:
     # 13:30 UTC = 19:00 IST. Generates, quality-checks and schedules the slot-3 Short
     # to go public at 13:30 UTC = 7:00 PM IST (about 2 hours of lead time).
-    - cron: '30 13 * * *'
+    - cron: '30 10 * * *'
   workflow_dispatch:
     inputs:
       publish:
@@ -39,6 +39,11 @@ jobs:
       NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
       NVIDIA_MODEL: "nvidia/nemotron-3.5-super-vl-120b-a12b"
       LLM_TEMPERATURE: "0.6"
+      ALIGN: "faster-whisper"
+      CAPTION_STYLE: "highlight"
+      CAPTION_POSITION: "lower"
+      CAPTION_MAX_WORDS: "6"
+      CAPTION_EXIT: "none"
 
       # ── Fact verification (Phase 2) ──
       RESEARCH_VERIFY: "true"
@@ -110,7 +115,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core espeak-ng
 
       - name: Install project dependencies
-        run: pip install -e ".[dev]"
+        run: pip install -e ".[dev,whisper]"
 
       - name: Write YouTube OAuth credentials
         env:

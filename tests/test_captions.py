@@ -25,7 +25,7 @@ def test_kinetic_uses_cream_text_and_orange_active_word(settings):
     style = CAPTION_STYLES["kinetic"]
     assert style.fill == "#FFF7E8"
     assert style.active == "#FF7A18"
-    assert settings.caption_style == "kinetic"
+    assert settings.caption_style == "highlight"
 
 
 def test_lobster_style_uses_white_gold_no_italic():

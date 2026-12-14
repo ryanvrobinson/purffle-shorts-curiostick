@@ -21,6 +21,7 @@ from .config import (
     load_env,
     parse_resolution,
 )
+from .outlier_lab import research_context
 
 log = logging.getLogger("purffle")
 
@@ -678,6 +679,20 @@ def cmd_recover(args, s: Settings) -> int:
     return 0 if recovered == len(pending) else 1
 
 
+def cmd_research(args, s: Settings) -> int:
+    """Refresh the curated competitor research report (data/research/latest.json)."""
+    del args
+    from .outlier_lab import Researcher
+    report = Researcher(s).refresh()
+    summary, msg = research_context(s)
+    print(f"\n{msg}")
+    if summary:
+        print(f"Research summary ({len(summary.split())} words):\n{summary}")
+    else:
+        print("No usable research data yet (add YOUTUBE_API_KEY or authorize YouTube).")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="purffle-shorts", description="Autonomous AI YouTube Shorts studio.")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -773,6 +788,10 @@ def build_parser() -> argparse.ArgumentParser:
     rec.add_argument("--dry-run", action="store_true",
                      help="list recoverable jobs without attempting them")
     rec.set_defaults(func=cmd_recover)
+
+    res = sub.add_parser("research", help="refresh the competitor research report (data/research/latest.json)")
+    res.add_argument("--env-file")
+    res.set_defaults(func=cmd_research)
 
     d = sub.add_parser("demo", help="render a sample Short with no API keys")
     _common(d)

@@ -40,10 +40,11 @@ jobs:
       PUBLISH_AT_OVERRIDE: ${{ inputs.publish_at }}
       OUTRO_GIF: "data/outros/curiostick-subscribe.gif"
       ALIGN: "faster-whisper"
-      CAPTION_STYLE: "lobster"
-      CAPTION_POSITION: "center"
+      CAPTION_STYLE: "highlight"
+      CAPTION_POSITION: "lower"
       CAPTION_EMPHASIS: "auto"
-      CAPTION_MAX_WORDS: "3"
+      CAPTION_MAX_WORDS: "6"
+      CAPTION_EXIT: "none"
       # ── LLM — NVIDIA (Nemotron, OpenAI-compatible) ──
       LLM_PROVIDER: "nvidia"
       NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}

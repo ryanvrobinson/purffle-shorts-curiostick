@@ -255,6 +255,13 @@ class CaptionDesign:
     dust_particles: int = 22
     dust_particles_reduced: int = 10
     reduced: bool = False                  # CAPTION_REDUCED_EFFECTS: dust -> dissolve, no pop-in
+    # ASS style overrides (verified reference look for the highlight preset). None = fall back to
+    # the computed value, so existing styles keep their current behaviour.
+    outline: int | None = None             # ASS Outline width; None = size * stroke_ratio
+    shadow_px: int | None = None           # ASS Shadow value; None = 2 if style.shadow else 0
+    align_num: int | None = None           # ASS alignment numpad; None = from design.align
+    margin_lr: int | None = None           # MarginL/MarginR; None = W * safe_margin
+    margin_v: int | None = None            # MarginV; None = 0
 
 
 CAPTION_DESIGN_BASE = CaptionDesign()
@@ -336,6 +343,42 @@ CAPTION_STYLES = {
     "clean": CapStyle(active="#FFFFFF", active_scale=1.06, stroke_ratio=0.0, font="sans"),
     "karaoke": CapStyle(active="#FFE11A", spoken="#FFE11A", active_scale=1.06),
     "minimal": CapStyle(active=None, active_scale=1.0, pop=False),
+    # CurioStick default subtitle look: static, speech-aligned captions in the lower third.
+    # Anton white words with at most two key words in #FFD21A, black outline, soft shadow,
+    # no pop / bounce / box / karaoke / exit effect. Verified ASS reference at 1080x1920:
+    # Anton 96, outline 7, shadow 3, alignment 2, MarginL/R 90, MarginV 480.
+    "highlight": CapStyle(
+        fill="#FFFFFF",
+        active="#FFD21A",
+        stroke="#000000",
+        stroke_ratio=0.073,
+        shadow=True,
+        italic=False,
+        box=None,
+        glow=None,
+        active_scale=1.0,
+        pop=False,
+        font="anton",
+        design=CaptionDesign(
+            font="anton",
+            weight=800,
+            bold=True,
+            size_ratio=0.0889,      # 96 px at 1080 px width
+            emphasis_mode="auto",
+            emphasis_max=2,
+            emphasis_scale=1.0,     # key words gain colour, not scale
+            spoken_scale=1.0,
+            entrance_scales=(1.0,), # static entrance: no pop-in
+            exit_seconds=0.0,       # no exit effect
+            stroke_scale=1.0,
+            contrast="never",       # no charcoal backing box
+            outline=7,
+            shadow_px=3,
+            align_num=2,            # bottom centre
+            margin_lr=90,
+            margin_v=480,
+        ),
+    ),
 }
 # Dialogue: speaker B's highlight and name tag use a second colour so viewers can tell who is talking.
 SPEAKER_B = {"active": "#4FC3F7", "box": "#0EA5E9", "tag": "#4FC3F7"}
@@ -896,10 +939,13 @@ def write_ass(settings: Settings, style: CapStyle, family: str, chunks: list[Chu
         font_path, _ = resolve_font(settings, d.font if d.font in FONT_SOURCES else style.font,
                                     bold=d.bold or style.font == "anton")
     caption_layout = PillowCaptions(settings, style, font_path, labels, design=d)
-    outline = max(2, int(size * (style.stroke_ratio or 0.06) * d.stroke_scale))
+    outline = d.outline if d.outline is not None else max(2, int(size * (style.stroke_ratio or 0.06) * d.stroke_scale))
+    shadow_value = d.shadow_px if d.shadow_px is not None else (2 if style.shadow else 0)
+    align = d.align_num if d.align_num is not None else {"left": 4, "center": 5, "right": 6}.get(d.align, 5)
     margin = int(W * d.safe_margin)
+    margin_lr = d.margin_lr if d.margin_lr is not None else margin
+    margin_v = d.margin_v if d.margin_v is not None else 0
     spacing = int(round(d.letter_spacing * size))
-    align = {"left": 4, "center": 5, "right": 6}.get(d.align, 5)  # ASS numpad alignment (bottom row)
     cy = int(H * CENTER_Y.get(settings.caption_position, CENTER_Y["center"]))
     joiner = "" if settings.language.split("-")[0] in NO_SPACE_LANGS else " "
     lines = [
@@ -912,7 +958,7 @@ def write_ass(settings: Settings, style: CapStyle, family: str, chunks: list[Chu
         f"Style: Cap,{family},{size},{_ass_color(style.fill or d.ink)},{_ass_color(style.active or style.fill)},"
         f"{_ass_color(style.glow or style.stroke)},&H{max(0, 255 - d.scrim_alpha):02X}{d.scrim.lstrip('#')[4:6]}"
         f"{d.scrim.lstrip('#')[2:4]}{d.scrim.lstrip('#')[0:2]},-1,0,0,0,100,100,{spacing},0,1,{outline},"
-        f"{2 if style.shadow else 0},{align},{margin},{margin},0,1",
+        f"{shadow_value},{align},{margin_lr},{margin_lr},{margin_v},1",
         f"Style: Hook,{family},{int(U * 0.07)},&H00FFFFFF,&H00FFFFFF,&H50000000,&H50000000,-1,0,0,0,100,100,0,0,3,"
         f"{int(U * 0.02)},0,8,60,60,{int(H * hook_y)},1",
         f"Style: Cta,{family},{int(U * 0.058)},&H00FFFFFF,&H00FFFFFF,&H003300FF,&H003300FF,-1,0,0,0,100,100,0,0,3,"

@@ -7,10 +7,10 @@ from unittest.mock import patch
 
 import pytest
 
-from purffle_shorts.automation import DailyAutomation, DailyRunTracker, RunLock
+from purffle_shorts.automation import DailyAutomation, DailyRunTracker, RunLock, SlotAutomation
 from purffle_shorts.config import Settings
 from purffle_shorts.history import History
-from purffle_shorts.pipeline import Result
+from purffle_shorts.pipeline import Result, Studio
 
 
 class TestRunLock:
@@ -217,3 +217,62 @@ class TestDailyAutomation:
     def test_instagram_publishing(self, settings):
         """Test Instagram Reels publishing workflow."""
         pass
+
+class TestSlotAuthAndRender:
+    """Auth is checked before rendering; skipped slots pass green."""
+
+    @pytest.fixture
+    def settings(self, tmp_path):
+        return Settings(output_dir=str(tmp_path / "out"), data_dir=str(tmp_path / "data"),
+                        upload=False, offline=True, tts_engine="silent")
+
+    def _automation(self, settings, slot=1, dry_run=False, make_result=None):
+        history = History(settings.data_path / "history.db")
+        studio = Studio(settings)
+        if make_result is not None:
+            studio.make = lambda **kw: make_result
+        return SlotAutomation(settings, slot=slot, run_date="2026-12-20",
+                              dry_run=dry_run, skip_quality=True, history=history, studio=studio)
+
+    def test_missing_auth_dry_run_renders(self, settings, monkeypatch):
+        from purffle_shorts import youtube
+        from purffle_shorts.pipeline import Result
+        called = {"make": False}
+        def fake_make(**kw):
+            called["make"] = True
+            return Result(ok=True, title="T", status="rendered")
+        automation = self._automation(settings, dry_run=True)
+        monkeypatch.setattr(automation.studio, "make", fake_make)
+        monkeypatch.setattr(youtube, "service", lambda *a, **k: (_ for _ in ()).throw(
+            youtube.NotAuthorized("no token")))
+        result = automation.run_slot()
+        assert result.ok is True
+        assert result.dry_run is True
+        assert called["make"]
+
+    def test_missing_auth_publish_stops_before_render(self, settings, monkeypatch):
+        from purffle_shorts import youtube
+        called = {"make": False}
+        def fake_make(**kw):
+            called["make"] = True
+            return Result(ok=True, title="T", status="rendered")
+        automation = self._automation(settings, dry_run=False)
+        monkeypatch.setattr(automation.studio, "make", fake_make)
+        monkeypatch.setattr(youtube, "service", lambda *a, **k: (_ for _ in ()).throw(
+            youtube.NotAuthorized("no token")))
+        result = automation.run_slot()
+        assert result.ok is False
+        assert result.stage == "auth"
+        assert not called["make"], "render must not start without authorization"
+        assert "purffle-shorts auth" in result.error
+
+    def test_skipped_slot_passes(self, settings):
+        automation = self._automation(settings, dry_run=False)
+        # Mark the slot already done so it is skipped without rendering or auth.
+        automation.history.record_slot(automation.key, "2026-12-20", 1,
+                                       "2026-12-20T03:30:00Z", "scheduled",
+                                       youtube_id="abc123")
+        result = automation.run_slot()
+        assert result.ok is True
+        assert result.skipped is True
+        assert result.youtube_id == "abc123"
