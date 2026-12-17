@@ -19,6 +19,7 @@ from .history import History, now_iso
 from .llm import LLMError
 from .pipeline import Result, Studio
 from .quality import QualityGate, QualityReport
+from .series import consume_episode, load_series, next_approved_episode, series_path
 
 log = logging.getLogger("purffle")
 
@@ -758,14 +759,36 @@ class SlotAutomation:
                     error=error, stage="auth",
                 )
 
-        # 3. Generate the video (topic, script, voice, footage, captions, render).
-        # upload=False: generation never touches YouTube. Upload happens only via
-        # upload_scheduled, after the quality gate, in a separate non-interactive step.
+        # 3. Generate the video. A due, approved series episode is consumed first:
+        # one episode per slot, in order; a failed episode returns to pending and
+        # is retried at the next slot. Series consumption makes no research or
+        # script calls — the stored script is rendered as-is. Otherwise the regular
+        # topic generator runs (a slot with no approved episode never goes dark).
+        episode = next_approved_episode(self.history)
+        make_kwargs: dict = {"upload": False}
+        if episode is not None:
+            payload = load_series(self.s.data_path, episode["series_id"])
+            stored = None
+            if payload:
+                stored = next((e for e in payload.get("episodes", [])
+                               if e["episode_number"] == episode["episode_number"]), None)
+            if stored and stored.get("script") and stored.get("status") == "approved":
+                make_kwargs["script_file"] = series_path(self.s.data_path, episode["series_id"])
+                log.info("Slot %s consuming series %s episode %d: %s",
+                         self.slot, episode["series_id"], episode["episode_number"],
+                         episode["headline"])
+            else:
+                episode = None
+        if episode is None:
+            log.info("Slot %s: no approved series episode; using the topic generator", self.slot)
         try:
-            result = self.studio.make(upload=False)
+            result = self.studio.make(**make_kwargs)
         except Exception as e:  # setup problems (no LLM, no auth) stop this slot cleanly
             error = f"Video generation failed: {e}"
             log.error(error)
+            if episode is not None:
+                consume_episode(self.history, episode["series_id"], episode["episode_number"],
+                                ok=False)
             recoverable = not isinstance(e, (LLMError, youtube.NotAuthorized))
             self.history.record_slot(self.key, self.run_date, self.slot, publish_at_utc,
                                      "failed", error=error)
@@ -793,6 +816,9 @@ class SlotAutomation:
                 self.run_date, self.slot, self.key, result.title, "script", error,
                 recoverable=True,
             )
+            if episode is not None:
+                consume_episode(self.history, episode["series_id"], episode["episode_number"],
+                                ok=False)
             return SlotRunResult(
                 ok=False, slot=self.slot, run_date=self.run_date, key=self.key,
                 publish_at_utc=publish_at_utc, publish_at_ist=publish_at.isoformat(),
@@ -830,6 +856,9 @@ class SlotAutomation:
                     recoverable=True, rendered=True,
                     video_id=result.record_id,
                 )
+                if episode is not None:
+                    consume_episode(self.history, episode["series_id"], episode["episode_number"],
+                                    ok=False)
                 return SlotRunResult(
                     ok=False, slot=self.slot, run_date=self.run_date, key=self.key,
                     publish_at_utc=publish_at_utc, publish_at_ist=publish_at.isoformat(),
@@ -867,6 +896,9 @@ class SlotAutomation:
                 self.run_date, self.slot, self.key, result.title, "schedule", error,
                 recoverable=True, rendered=True, uploaded=False, video_id=result.record_id,
             )
+            if episode is not None:
+                consume_episode(self.history, episode["series_id"], episode["episode_number"],
+                                ok=False)
             return SlotRunResult(
                 ok=False, slot=self.slot, run_date=self.run_date, key=self.key,
                 publish_at_utc=publish_at_utc, publish_at_ist=publish_at.isoformat(),
@@ -896,6 +928,9 @@ class SlotAutomation:
                 recoverable=recoverable, rendered=True, uploaded=False,
                 video_id=result.record_id,
             )
+            if episode is not None:
+                consume_episode(self.history, episode["series_id"], episode["episode_number"],
+                                ok=False)
             return SlotRunResult(
                 ok=False, slot=self.slot, run_date=self.run_date, key=self.key,
                 publish_at_utc=publish_at_utc, publish_at_ist=publish_at.isoformat(),
@@ -909,6 +944,9 @@ class SlotAutomation:
             self.history.update_slot_progress(
                 self.key, youtube_upload_status="succeeded", youtube_schedule_status="scheduled",
             )
+            if episode is not None:
+                consume_episode(self.history, episode["series_id"], episode["episode_number"],
+                                youtube_id=rec.get("youtube_id"), ok=True)
             log.info("Slot %s scheduled on YouTube: %s", self.slot, rec.get("youtube_id"))
             instagram_published, instagram_error = self._publish_instagram(result, publish_at)
             self.history.update_slot_progress(
@@ -931,6 +969,9 @@ class SlotAutomation:
             self.history.update_slot_progress(
                 self.key, youtube_upload_status="queued", youtube_schedule_status="pending",
             )
+            if episode is not None:
+                consume_episode(self.history, episode["series_id"], episode["episode_number"],
+                                ok=False)
             return SlotRunResult(
                 ok=False, slot=self.slot, run_date=self.run_date, key=self.key,
                 publish_at_utc=publish_at_utc, publish_at_ist=publish_at.isoformat(),
@@ -942,6 +983,9 @@ class SlotAutomation:
         self.history.update_slot_progress(
             self.key, youtube_upload_status="failed", youtube_schedule_status="failed",
         )
+        if episode is not None:
+            consume_episode(self.history, episode["series_id"], episode["episode_number"],
+                            ok=False)
         return SlotRunResult(
             ok=False, slot=self.slot, run_date=self.run_date, key=self.key,
             publish_at_utc=publish_at_utc, publish_at_ist=publish_at.isoformat(),

@@ -637,6 +637,8 @@ class LLM:
 
     def __init__(self, settings: Settings):
         self.settings = settings
+        self.max_requests = max(0, int(settings.llm_max_requests))
+        self.requests_made = 0  # HTTP attempts this video (retries included)
         primary = resolve_provider_name(settings)
         names = [primary] + [n for n in settings.llm_fallbacks if n != primary]
         self.providers: list[Provider] = []
@@ -654,6 +656,15 @@ class LLM:
     @property
     def label(self) -> str:
         return str(self.providers[0])
+
+    @property
+    def requests_left(self) -> int:
+        """HTTP attempts still available this video (huge when the cap is disabled)."""
+        max_requests = getattr(self, "max_requests", 0)
+        requests_made = getattr(self, "requests_made", 0)
+        if max_requests <= 0:
+            return 10 ** 9
+        return max(0, max_requests - requests_made)
 
     def complete_json(self, system: str, user: str, schema: dict | None = None,
                       max_tokens: int = 4000) -> dict[str, Any]:
@@ -677,6 +688,18 @@ class LLM:
                     limits.append(min(max_tokens * 2, 16000))
             for attempt, token_limit in enumerate(limits):
                 total_attempts += 1
+                max_requests = getattr(self, "max_requests", 0)
+                requests_made = getattr(self, "requests_made", 0)
+                if max_requests > 0 and requests_made >= max_requests:
+                    raise LLMError(
+                        "LLM request budget spent "
+                        f"({max_requests} HTTP attempts this video, retries included); "
+                        "no more LLM calls will be made for this video.")
+                self.requests_made = requests_made + 1
+                log.info(
+                    "LLM request %d/%d (this video): %s, attempt %d, token_limit %d",
+                    requests_made + 1, max_requests, p, attempt + 1, token_limit,
+                )
                 # The retry is a genuinely different request: drop forced JSON mode (some endpoints
                 # return an empty body when JSON mode is required) and rely on the extract_json
                 # parser instead, on top of the larger token budget. Never the same call twice.
@@ -696,9 +719,9 @@ class LLM:
                         log.info("Used fallback LLM %s", p)
                     total_elapsed = time.perf_counter() - total_started
                     log.info(
-                        "%s complete_json in %.2fs: %d attempts, "
+                        "%s complete_json in %.2fs: %d attempts (%d spent this video), "
                         "input_words~%d output_words~%d",
-                        self, total_elapsed, total_attempts,
+                        self, total_elapsed, total_attempts, self.requests_made,
                         len(system.split()) + len(user.split()), len(str(result).split()),
                     )
                     return result

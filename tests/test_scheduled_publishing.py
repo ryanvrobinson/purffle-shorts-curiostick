@@ -659,6 +659,49 @@ def test_slot_result_round_trip():
     assert r.youtube_id == "vid1"
 
 
+def test_history_merge_keeps_series_progress(tmp_path):
+    from scripts.merge_slot_history import merge
+
+    local_path = tmp_path / "local.db"
+    history = History(local_path)
+    history.add_series("s1", "Series One", total_episodes=3)
+    history.add_series_episode("s1", 1, "part one", slot=1, run_date="2026-12-15")
+    history.add_series_episode("s1", 2, "part two", slot=2, run_date="2026-12-15")
+    history.mark_episode_status("s1", 1, "published", youtube_id="yt1")
+
+    remote_path = tmp_path / "remote.db"
+    with sqlite3.connect(remote_path) as remote:
+        remote.executescript("""
+            CREATE TABLE series (
+                series_id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT,
+                total_episodes INTEGER NOT NULL DEFAULT 3, status TEXT NOT NULL DEFAULT 'planned',
+                created_at TEXT NOT NULL);
+            CREATE TABLE series_episodes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, series_id TEXT NOT NULL,
+                episode_number INTEGER NOT NULL, headline TEXT, slot INTEGER,
+                run_date TEXT, status TEXT NOT NULL DEFAULT 'pending', youtube_id TEXT,
+                recovery_status TEXT, created_at TEXT NOT NULL,
+                UNIQUE(series_id, episode_number));
+        """)
+        remote.execute("INSERT INTO series VALUES (?, ?, ?, ?, ?, ?)",
+                       ("s1", "Series One", "desc", 3, "planned", "2026-12-14T00:00:00+00:00"))
+        remote.execute("INSERT INTO series_episodes "
+                       "(series_id, episode_number, headline, slot, run_date, status, youtube_id, recovery_status, created_at) "
+                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       ("s1", 2, "part two", 2, "2026-12-15", "published", "yt2", None,
+                        "2026-12-20T00:00:00+00:00"))
+
+    merged = merge(str(remote_path), str(local_path))
+    assert merged >= 2
+
+    current = History(local_path)
+    series = current.get_series("s1")
+    assert series["status"] == "planned"  # remote row older than local add_series row
+    eps = {e["episode_number"]: e for e in current.series_episodes("s1")}
+    assert eps[1]["youtube_id"] == "yt1"        # local newer row kept (freshness rule)
+    assert eps[2]["youtube_id"] == "yt2"        # remote update applied
+    assert eps[2]["status"] == "published"
+
 # ------------------------------------------------------------------ upload retry behavior at the YouTube layer
 
 def test_youtube_upload_retries_transient_errors(monkeypatch, tmp_path):
@@ -738,7 +781,7 @@ def test_workflow_files_select_the_correct_slots():
         assert 'GEMINI_API_KEY' not in text, path
         assert 'NVIDIA_NIM_API_KEY' not in text, path
         assert 'NVIDIA_NIM_MODEL' not in text, path
-        assert 'VISUAL_SOURCES: "pixabay,agnes"' in text, path
+        assert 'VISUAL_SOURCES: "agnes,pixabay"' in text, path
         assert 'AGNES_IMAGE_MODEL: "agnes-image-2.5-flash"' in text, path
         assert 'TTS_ENGINE: "edge"' in text, path
         assert 'YT_PRIVACY: "private"' in text, path

@@ -9,6 +9,7 @@ import concurrent.futures
 import json
 import logging
 import os
+import re
 import shutil
 import time
 from collections.abc import Callable
@@ -119,16 +120,160 @@ def final_title(script: Script, settings: Settings | None = None) -> str:
     t = script.title
     if settings is not None and not settings.vertical:
         return truncate_words(t, 100)  # a 16:9 video is not a Short
-    return f"{t} #shorts" if len(t) + 8 <= 100 else truncate_words(t, 100)
+    # Shorts titles stay at or under 60 characters: a truthful curiosity gap,
+    # never padded for length.
+    suffix = " #shorts"
+    if len(t) + len(suffix) > 60:
+        t = t[: 60 - len(suffix)].rstrip(" -:,;.\"'")
+    return f"{t}{suffix}"
 
 
-def final_description(script: Script, credits: set[str], settings: Settings) -> str:
-    parts = [script.description.strip()] if script.description.strip() else []
-    tags = script.hashtags if settings.vertical else [h for h in script.hashtags if h.lower() != "#shorts"]
-    parts.append(" ".join(tags))
+# Markers that must never appear in a public video description (internal
+# production metadata, never viewer-facing).
+_INTERNAL_DESCRIPTION_MARKERS = (
+    "slot", "scheduled", "publish at", "publish at", "history.db", "verification",
+    "verification_status", "claim", "metadata", "research_json", "review_json",
+    "curiosistick short — slot", "curiosistick short slot", "quality gate",
+    "script doctor", "approved",
+)
+# Generic calls to action and filler that add nothing for the viewer.
+_GENERIC_DESCRIPTION_FILLER = (
+    "subscribe for more", "follow for more", "did you know", "like and subscribe",
+    "stay tuned", "hit the bell", "turn on notifications", "drop a comment",
+)
+
+
+def description_problems(description: str) -> list[str]:
+    """Return human-readable problems with a public description, or [] when clean.
+
+    Checks: no internal metadata, no generic filler, a specific comment question,
+    and 3-5 relevant hashtags.
+    """
+    problems: list[str] = []
+    low = (description or "").lower()
+    if not low:
+        return ["description is empty"]
+    for marker in _INTERNAL_DESCRIPTION_MARKERS:
+        if marker in low:
+            problems.append(f"contains internal metadata marker {marker!r}")
+    for filler in _GENERIC_DESCRIPTION_FILLER:
+        if filler in low:
+            problems.append(f"contains generic filler {filler!r}")
+    if "?" not in low:
+        problems.append("no comment question for viewers")
+    hashtags = re.findall(r"#\w+", description)
+    if not (3 <= len(hashtags) <= 5):
+        problems.append(f"{len(hashtags)} hashtags, need 3-5")
+    return problems
+
+
+def _strip_metadata(text: str) -> str:
+    """Remove internal-metadata runs and generic filler from a description draft."""
+    for marker in _INTERNAL_DESCRIPTION_MARKERS + _GENERIC_DESCRIPTION_FILLER:
+        text = re.sub(re.escape(marker), "", text, flags=re.I)
+    text = re.sub(r"\s+", " ", text).strip(" \t\n.,:;-")
+    return text
+
+
+def _description_body(script: Script) -> str:
+    """Surprising first line, 1-2 sentences teasing the payoff, one comment question."""
+    text = _strip_metadata(script.description or "")
+    if not text:
+        text = script.hook_text.strip().strip('"') or script.title
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text) if s.strip()]
+    first = sentences[0] if sentences else script.title
+    teaser = " ".join(sentences[1:3])
+    question = next((s for s in sentences if s.endswith("?")),
+                    f"What do you think about {script.topic}?")
+    parts = [first]
+    if teaser:
+        parts.append(teaser)
+    if question not in " ".join(parts):
+        parts.append(question)
+    return " ".join(parts)
+
+
+def _template_description(script: Script, credits: set[str]) -> str:
+    """Deterministic fallback when the LLM description cannot be validated."""
+    tag_list = [t for t in script.hashtags[:5]]
+    while len(tag_list) < 3:
+        tag_list.append("#discovery" if "#discovery" not in tag_list else "#facts")
+    tags = " ".join(tag_list)
+    parts = [
+        script.hook_text.strip().strip('"') or script.title,
+        f"The full story on {script.topic}. What do you think?",
+        "Subscribe for the next discovery.",
+        tags,
+    ]
+    if credits:
+        parts.insert(2, "Footage: " + ", ".join(sorted(credits)))
+    return "\n\n".join(p for p in parts if p)
+
+
+def _regenerate_description(llm, script: Script, credits: set[str]) -> str | None:
+    """One LLM attempt to rewrite the description in the required viewer-facing format."""
+    from .script import SCRIPT_SCHEMA
+
+    system = ("You write YouTube Shorts descriptions. Reply with a single JSON object "
+              "and nothing else.")
+    user = f"""Rewrite this video's description in exactly this order and nothing else:
+1. one surprising first line naming the subject
+2. one or two sentences teasing the payoff
+3. one specific comment question ending with a question mark
+4. the line "Subscribe for the next discovery."
+5. 3-5 relevant hashtags
+
+Never include internal metadata (slot numbers, publish times, verification state,
+research notes, quality scores) or generic filler ("subscribe for more", "did you know",
+"follow for more").
+
+Video: {script.topic}
+Hook: {script.hook_text}
+Current description: {script.description or '(none)'}
+Footage credits: {', '.join(sorted(credits)) or 'none'}
+
+Return JSON: {{\"description\": \"...\"}}."""
+    try:
+        data = llm.complete_json(system, user, {"type": "object",
+                                                "properties": {"description": {"type": "string"}},
+                                                "required": ["description"],
+                                                "additionalProperties": False},
+                                 max_tokens=1200)
+    except Exception as e:  # LLM failure -> template fallback
+        log.warning("Description regeneration failed: %s", redact(e))
+        return None
+    return str(data.get("description") or "").strip()
+
+
+def final_description(script: Script, credits: set[str], settings: Settings,
+                      llm=None) -> str:
+    """Public video description in the CurioStick viewer-facing format.
+
+    Surprising first line; 1-2 sentences teasing the payoff; one specific comment
+    question; "Subscribe for the next discovery."; 3-5 relevant hashtags;
+    "Part X of N" when the script is one episode of a series. Never internal
+    metadata. One LLM regeneration then a template fallback when validation fails.
+    """
+    parts = [_description_body(script)]
     if settings.credit_footage and credits:
         parts.append("Footage: " + ", ".join(sorted(credits)))
-    return "\n\n".join(p for p in parts if p)
+    parts.append("Subscribe for the next discovery.")
+    tags = script.hashtags if settings.vertical else [h for h in script.hashtags if h.lower() != "#shorts"]
+    if tags:
+        parts.append(" ".join(tags[:5]))
+    if script.series_part:
+        parts.append(script.series_part)
+    description = "\n\n".join(p for p in parts if p)
+    problems = description_problems(description)
+    if problems and llm is not None:
+        log.warning("Description failed validation: %s; regenerating", "; ".join(problems))
+        regenerated = _regenerate_description(llm, script, credits)
+        if regenerated and not description_problems(regenerated):
+            description = regenerated
+        else:
+            description = _template_description(script, credits)
+            log.info("Description fell back to the template")
+    return description
 
 
 def _unique_folder(root: Path, name: str) -> Path:
@@ -206,7 +351,12 @@ class Studio:
         last: Exception | None = None
         for eng in dict.fromkeys(engines):
             try:
-                cfg = s if eng == s.tts_engine else replace(s, tts_engine=eng, tts_voice=s.tts_voice, tts_rate=s.tts_rate, tts_voice_b=s.tts_voice_b)
+                # On fallback to Edge, drop any Kokoro voice (TTS_VOICE / TTS_VOICE_B)
+                # so Edge picks its own default instead of speaking a Kokoro name it
+                # cannot render.
+                cfg = s if eng == s.tts_engine else replace(
+                    s, tts_engine=eng, tts_voice="", tts_voice_b="", tts_rate=s.tts_rate
+                )
                 if lines:
                     speech = tts.synthesize_lines(lines, work / "voice", cfg)
                 else:
@@ -308,7 +458,9 @@ class Studio:
                 if hook_issue:
                     log.warning("Post-Doctor hook QC advisory; continuing to render: %s", hook_issue)
 
-            if llm is not None and s.research_verify:
+            if llm is not None and s.research_verify and llm.requests_left <= 0:
+                log.warning("Fact verification skipped: LLM request budget spent this video")
+            if llm is not None and s.research_verify and llm.requests_left > 0:
                 self._step("research", "fact verification")
                 claims = research.extract_claims_from_script(script, s.language)
                 report = research.verify_script_claims(claims, pick, llm)
@@ -488,6 +640,10 @@ class Studio:
         languages = s.also_languages if languages is None else languages
         state: dict = {}
         pick: Topic | None = None
+        # Reset the per-video LLM request budget so each video starts at zero
+        # attempts (autopilot reuses one Studio across many videos).
+        if self._llm is not None:
+            self._llm.requests_made = 0
         try:
             if script is not None or script_file:
                 if script is None:
@@ -670,7 +826,7 @@ class Studio:
             (folder / "captions.srt").write_text(srt(chunks), encoding="utf-8")
 
             title = final_title(script, s)
-            description = final_description(script, credits, s)
+            description = final_description(script, credits, s, llm=self._llm_or_none())
             research_warnings = [
                 "AI-generated factual claims have not been independently verified; check each claim against the cited source."
             ]
@@ -953,10 +1109,14 @@ class Studio:
             return "queued"
 
         # Cross-runner idempotency: without a successful search, do not upload because
-        # another runner may already have scheduled this slot.
+        # another runner may already have scheduled this slot. New videos carry a tag
+        # marker; older videos still carry the old description line — both are
+        # recognised so nothing is ever uploaded twice.
         if slot is not None and run_date is not None:
             yt = YT.service(self.s, interactive=False)
-            found = YT.find_existing_video(yt, f"CurioStick Short slot {slot} {run_date}")
+            tag_marker = f"curiosistick-slot-{slot}-{run_date}"
+            old_marker = f"CurioStick Short slot {slot} {run_date}"
+            found = YT.find_existing_video(yt, tag_marker) or YT.find_existing_video(yt, old_marker)
             if found:
                 log.warning("Slot %s on %s already has YouTube video %s; not re-uploading",
                             slot, run_date, found)
@@ -971,13 +1131,15 @@ class Studio:
         folder = Path(rec["folder"])
         meta = json.loads((folder / "metadata.json").read_text()) if (folder / "metadata.json").exists() else {}
         description = rec["description"] or ""
+        # The slot line was removed from public descriptions; duplicate detection
+        # now runs on history.db plus the tag marker below (old description markers
+        # are still recognised above).
+        tags = json.loads(rec["tags"] or "[]")
         if slot is not None and run_date is not None:
-            description += (
-                f"\n\nCurioStick Short — slot {slot} | {run_date} (Asia/Kolkata)"
-                f"\nScheduled to go public at {publish_at.strftime('%H:%M IST')}."
-            )
+            marker_tag = f"curiosistick-slot-{slot}-{run_date}"
+            tags = [t for t in tags if t != marker_tag] + [marker_tag]
         body = YT.build_body(self.s, rec["title"], description,
-                             json.loads(rec["tags"] or "[]"), meta.get("category_id", "27"),
+                             tags, meta.get("category_id", "27"),
                              meta.get("language", self.s.language), publish_at)
         try:
             resp = YT.upload(self.s, Path(rec["video_path"]), body)

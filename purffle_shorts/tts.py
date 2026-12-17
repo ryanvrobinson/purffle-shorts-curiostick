@@ -148,19 +148,38 @@ def _pick_voice_by_category(settings: Settings, category: str, default: str) -> 
     return voice if voice else default
 
 
+def _is_kokoro_voice(voice: str) -> bool:
+    """True only for Kokoro-82M voice names: short, lowercase and locale-free
+    (e.g. ``am_fenrir``, ``af_heart``, ``am_michael``). Edge names like
+    ``en-US-AndrewMultilingualNeural`` carry a locale and uppercase letters, so
+    they are rejected: Kokoro must never be handed a voice its pipeline cannot
+    speak.
+    """
+    if not voice or "-" in voice or voice != voice.lower():
+        return False
+    return bool(re.fullmatch(r"[a-z][a-z0-9]*_[a-z0-9]+", voice))
+
+
 def _pick_voice(settings: Settings, default: str) -> str:
-    """Select a voice using category-based intelligence, with --voice override respected.
+    """Select a voice using category-based intelligence, engine-aware.
 
     - If --voice is explicitly set, use it (honor user override).
-    - Otherwise, classify the content category and select an appropriate voice.
-    - Selection is deterministic for identical inputs unless variation is requested.
+      For Kokoro only Kokoro voice names are accepted; anything else falls back to
+      the Kokoro default (``am_fenrir``).
+    - For Kokoro without an override, use ``am_fenrir``.
+    - Otherwise, classify the content category and select an appropriate Edge voice.
     """
+    engine = settings.tts_engine
     # If voice is explicitly set via --voice, use it (honor user override)
     if settings.tts_voice:
         voices = [v.strip() for v in settings.tts_voice.split(",") if v.strip()]
         if voices:
-            return voices[0]  # single voice or first in list
-
+            chosen = voices[0]
+            if engine == "kokoro":
+                return chosen if _is_kokoro_voice(chosen) else "am_fenrir"
+            return chosen  # single voice or first in list
+    if engine == "kokoro":
+        return "am_fenrir"
     # Otherwise, use intelligent category-based selection
     category = _classify_category(settings)
     return _pick_voice_by_category(settings, category, default)

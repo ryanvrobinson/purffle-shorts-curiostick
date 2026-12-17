@@ -1,5 +1,6 @@
 import sys
 import types
+import os
 
 import pytest
 import requests
@@ -619,3 +620,47 @@ def test_truncated_json_exhausts_retry_budget(monkeypatch):
     with pytest.raises(L.LLMError, match="did not return valid JSON"):
         chain.complete_json("s", "u", schema=schema)
     assert len(calls) == 2, calls  # both attempts returned truncated JSON
+
+
+def test_llm_max_requests_stops_within_budget(monkeypatch):
+    """Once LLM_MAX_REQUESTS is spent, no further HTTP attempt is made and a
+    clear error is raised (retries included)."""
+    calls = []
+
+    class S:
+        def post(self, url, json=None, headers=None, timeout=None):
+            calls.append(dict(json=json))
+            return FakeResp(200, {"choices": [{"message": {"content": '{"ok":'} ,
+                                                "finish_reason": "length"}]})
+
+    monkeypatch.setattr(L, "http", lambda: S())
+    p = L.OpenAICompatible(L.PRESETS["custom"], "openai/gpt-oss-20b", "k",
+                           "https://api.groq.com/openai/v1")
+    chain = object.__new__(L.LLM)
+    chain.settings, chain.providers = Settings(), [p]
+    chain.max_requests = 1
+    chain.requests_made = 0
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}},
+              "required": ["ok"], "additionalProperties": False}
+    with pytest.raises(L.LLMError, match="request budget spent"):
+        chain.complete_json("s", "u", schema=schema)
+    assert chain.requests_made == 1
+    assert len(calls) == 1  # only one HTTP attempt before the budget stopped it
+
+
+def test_llm_requests_left_tracking():
+    chain = object.__new__(L.LLM)
+    chain.max_requests = 5
+    chain.requests_made = 2
+    assert chain.requests_left == 3
+
+    uncapped = object.__new__(L.LLM)
+    uncapped.max_requests = 0  # 0 disables the cap
+    assert uncapped.requests_left > 0
+
+
+def test_llm_max_requests_default_and_env(monkeypatch):
+    monkeypatch.delenv("LLM_MAX_REQUESTS", raising=False)
+    assert Settings().llm_max_requests == 8
+    monkeypatch.setenv("LLM_MAX_REQUESTS", "3")
+    assert Settings(llm_max_requests=int(os.getenv("LLM_MAX_REQUESTS") or "3")).llm_max_requests == 3

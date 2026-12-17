@@ -686,11 +686,35 @@ def cmd_research(args, s: Settings) -> int:
     report = Researcher(s).refresh()
     summary, msg = research_context(s)
     print(f"\n{msg}")
+    for ch in report.get("channels") or []:
+        print(f"Resolved channel: {ch['channel']} ({ch.get('subscribers', 0):,} subscribers) -> {ch['url']}")
     if summary:
         print(f"Research summary ({len(summary.split())} words):\n{summary}")
     else:
-        print("No usable research data yet (add YOUTUBE_API_KEY or authorize YouTube).")
+        print("No usable research data yet (authorize YouTube with `purffle-shorts auth`).")
     return 0
+
+
+def cmd_series(args, s: Settings) -> int:
+    """Plan series episodes from the cached research report (`series plan`)."""
+    if args.series_command != "plan":
+        print(f"Unknown series command: {args.series_command}")
+        return 2
+    from .history import History
+    from .llm import LLM, LLMNotConfigured
+    from .series import plan_series
+    try:
+        llm = LLM(s)
+    except LLMNotConfigured as e:
+        print(f"No LLM configured: {e}")
+        return 2
+    history = History(s.data_path / "history.db")
+    episodes = plan_series(llm, s, history)
+    print(f"\n{len(episodes)} episode(s) approved for series production")
+    for ep in episodes:
+        print(f"  Part {ep['episode_number']}: {ep['headline']} "
+              f"(slot {ep['slot']}, {ep['run_date']})")
+    return 0 if episodes else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -792,6 +816,12 @@ def build_parser() -> argparse.ArgumentParser:
     res = sub.add_parser("research", help="refresh the competitor research report (data/research/latest.json)")
     res.add_argument("--env-file")
     res.set_defaults(func=cmd_research)
+
+    series = sub.add_parser("series", help="multi-part series planning from the research report")
+    series_sub = series.add_subparsers(dest="series_command", required=True)
+    series_plan = series_sub.add_parser("plan", help="plan series episodes from data/research/latest.json")
+    series_plan.add_argument("--env-file")
+    series_plan.set_defaults(func=cmd_series)
 
     d = sub.add_parser("demo", help="render a sample Short with no API keys")
     _common(d)
