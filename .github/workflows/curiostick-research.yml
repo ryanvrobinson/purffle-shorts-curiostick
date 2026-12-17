@@ -74,9 +74,8 @@ jobs:
         run: |
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git config user.name "github-actions[bot]"
-          # Rebase onto origin/main before pushing so the push fast-forwards.
-          git pull --rebase origin main
           git add -f data/research/latest.json
           git diff --cached --quiet && { echo "no research changes"; exit 0; }
           git commit -m "chore: refresh CurioStick competitor research report"
+          git pull --rebase origin main
           git push origin main
