@@ -1,0 +1,36 @@
+{
+  "date": "2026-12-17",
+  "cached_at": "2026-12-17T21:38:47.112258+00:00",
+  "ttl_days": 7,
+  "min_subscribers": 50000,
+  "channels": [
+    {
+      "channel": "Zack D. Films",
+      "channel_id": "UCvz84_Q0BbvZThy75mbd-Dg",
+      "subscribers": 30000000.0,
+      "subscriber_ok": true,
+      "url": "https://www.youtube.com/channel/UCvz84_Q0BbvZThy75mbd-Dg",
+      "handle": "@zackdfilms",
+      "shorts": [],
+      "long_form": [],
+      "shorts_sample": 0,
+      "long_form_sample": 0,
+      "shorts_median": 0,
+      "long_form_median": 0
+    },
+    {
+      "channel": "ExtinctZoo ",
+      "channel_id": "UC0ggS8bt4v7NiZpDfGqNpZQ",
+      "subscribers": 1560000.0,
+      "subscriber_ok": true,
+      "url": "https://www.youtube.com/channel/UC0ggS8bt4v7NiZpDfGqNpZQ",
+      "handle": "@ExtinctZoo",
+      "shorts": [],
+      "long_form": [],
+      "shorts_sample": 0,
+      "long_form_sample": 0,
+      "shorts_median": 0,
+      "long_form_median": 0
+    }
+  ]
+}
