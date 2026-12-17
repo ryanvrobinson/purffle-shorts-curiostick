@@ -63,7 +63,7 @@ jobs:
       SCRIPT_REVIEW: "score"
 
       # ── Visual sources — Pixabay stock + Agnes AI images, suitability choice ──
-      VISUAL_SOURCES: "agnes,pixabay"
+      VISUAL_SOURCES: "pixabay,agnes"
       VISUAL_CHOICE: "suitability"
       # Hybrid mode alternates stock clips with AI images so every Short mixes both.
       VISUAL_MODE: "hybrid"
