@@ -128,8 +128,10 @@ def test_research_context_missing_and_used(tmp_path):
                 "channel": "Zack D. Films",
                 "subscriber_ok": True,
                 "subscribers": 2000000,
-                "median_views": 50000,
-                "shorts": [{"title": "Extinct bird found", "views_per_day": 1000.0, "vs_channel_median": 2.0}],
+                "shorts": [{"title": "Extinct bird found", "stats": {"views": 1000}, "vs_group_median": 2.0}],
+                "long_form": [],
+                "shorts_sample": 1,
+                "shorts_median": 1000,
             }
         ],
         "date": "2026-12-14",

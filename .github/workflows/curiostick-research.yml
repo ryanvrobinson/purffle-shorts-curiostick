@@ -58,7 +58,7 @@ jobs:
           git config user.name "github-actions[bot]"
           # Rebase onto origin/main before pushing so the push fast-forwards.
           git pull --rebase origin main
-          git add data/research/latest.json
+          git add -f data/research/latest.json
           git diff --cached --quiet && { echo "no research changes"; exit 0; }
           git commit -m "chore: refresh CurioStick competitor research report"
           git push origin main
