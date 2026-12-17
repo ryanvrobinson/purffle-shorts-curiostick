@@ -205,10 +205,6 @@ LOW_CONFIDENCE_SAMPLE = 10    # under 10 samples in a group = low confidence
 # mrabr381/open-vidiq (MIT License): only the signal logic is borrowed; no
 # Gemini, no Streamlit, and no copying of scripts or creative assets.
 
-# Fields pulled from a video resource, kept small and always present.
-_VIDEO_STAT_FIELDS = "id,snippet(title,publishedAt,description,tags,thumbnails),statistics(viewCount,likeCount,commentCount),contentDetails(duration)"
-
-
 def subscriber_ok(subscribers) -> bool:
     """True when a channel meets the 50,000 subscriber research threshold."""
     try:
@@ -458,7 +454,6 @@ class Researcher:
             try:
                 resp = yt.videos().list(
                     part="snippet,statistics,contentDetails",
-                    fields=_VIDEO_STAT_FIELDS,
                     id=",".join(batch),
                 ).execute()
             except HttpError as e:

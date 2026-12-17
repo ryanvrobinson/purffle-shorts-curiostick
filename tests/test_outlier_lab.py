@@ -186,9 +186,9 @@ def test_set_thumbnail_called_once_after_processing(tmp_path, monkeypatch):
 
 
 def test_video_details_requests_only_needed_fields():
-    """videos().list must request part snippet/statistics/contentDetails with
-    the exact stat fields, never the full default part set."""
-    from purffle_shorts.outlier_lab import Researcher, _VIDEO_STAT_FIELDS
+    """videos().list must request part snippet/statistics/contentDetails
+    with no fields argument."""
+    from purffle_shorts.outlier_lab import Researcher
 
     captured = {}
 
@@ -208,5 +208,51 @@ def test_video_details_requests_only_needed_fields():
     researcher._video_details(FakeYT(), ["vid1", "vid2"])
 
     assert captured["part"] == "snippet,statistics,contentDetails"
-    assert captured["fields"] == _VIDEO_STAT_FIELDS
     assert captured["id"] == "vid1,vid2"
+    assert "fields" not in captured
+
+
+def test_video_details_groups_short_and_long_form():
+    """A Short (PT45S, 10d old) and a long video (PT10M, 10d old) from a
+    fake videos().list response land in the short and long_form groups."""
+    from purffle_shorts.outlier_lab import Researcher
+
+    now = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+    ten_days_ago = now - __import__("datetime").timedelta(days=10)
+
+    items = [
+        {
+            "id": "short1",
+            "snippet": {"title": "Short video", "publishedAt": ten_days_ago.isoformat()},
+            "contentDetails": {"duration": "PT45S"},
+            "statistics": {"viewCount": "1000"},
+        },
+        {
+            "id": "long1",
+            "snippet": {"title": "Long video", "publishedAt": ten_days_ago.isoformat()},
+            "contentDetails": {"duration": "PT10M"},
+            "statistics": {"viewCount": "5000"},
+        },
+    ]
+
+    class FakeVideos:
+        def list(self, **kwargs):
+            return self
+
+        def execute(self):
+            return {"items": items}
+
+    class FakeYT:
+        def videos(self):
+            return FakeVideos()
+
+    researcher = Researcher(Settings())
+    details = researcher._video_details(FakeYT(), ["short1", "long1"])
+
+    groups = {}
+    for d in details:
+        entry = researcher._build_entry(d, now)
+        groups.setdefault(entry["format"], []).append(entry["video_id"])
+
+    assert groups.get("short") == ["short1"], groups
+    assert groups.get("long_form") == ["long1"], groups
