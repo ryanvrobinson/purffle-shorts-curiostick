@@ -206,7 +206,12 @@ class Studio:
         last: Exception | None = None
         for eng in dict.fromkeys(engines):
             try:
-                cfg = s if eng == s.tts_engine else replace(s, tts_engine=eng, tts_voice=s.tts_voice, tts_rate=s.tts_rate, tts_voice_b=s.tts_voice_b)
+                # On fallback to Edge, drop any Kokoro voice (TTS_VOICE / TTS_VOICE_B)
+                # so Edge picks its own default instead of speaking a Kokoro name it
+                # cannot render.
+                cfg = s if eng == s.tts_engine else replace(
+                    s, tts_engine=eng, tts_voice="", tts_voice_b="", tts_rate=s.tts_rate
+                )
                 if lines:
                     speech = tts.synthesize_lines(lines, work / "voice", cfg)
                 else:
@@ -308,7 +313,7 @@ class Studio:
                 if hook_issue:
                     log.warning("Post-Doctor hook QC advisory; continuing to render: %s", hook_issue)
 
-            if llm is not None and s.research_verify:
+            if llm is not None and s.research_verify and getattr(llm, "requests_left", 10**9) > 0:
                 self._step("research", "fact verification")
                 claims = research.extract_claims_from_script(script, s.language)
                 report = research.verify_script_claims(claims, pick, llm)
@@ -488,6 +493,10 @@ class Studio:
         languages = s.also_languages if languages is None else languages
         state: dict = {}
         pick: Topic | None = None
+        # Reset the per-video LLM request budget so each video starts at zero
+        # attempts (autopilot reuses one Studio across many videos).
+        if self._llm is not None:
+            self._llm.requests_made = 0
         try:
             if script is not None or script_file:
                 if script is None:

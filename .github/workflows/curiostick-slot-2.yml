@@ -80,7 +80,9 @@ jobs:
       # ── Niches — CurioStick identity: Earth/space/nature mysteries ──
       NICHES: "Earth's strangest geological features,Chicxulub and dinosaur extinction,deep-ocean discoveries and mysteries,geological anomalies and ancient landforms,rare natural phenomena,massive impacts and asteroid scars,planetary mysteries and cosmic events"
       TIMEZONE: "Asia/Kolkata"
-      TTS_ENGINE: "edge"
+      TTS_ENGINE: "kokoro"
+      TTS_VOICE: "am_fenrir"
+      TTS_RATE: "+0%"
 
       # ── YouTube — slot runs upload as private, scheduled videos ──
       UPLOAD: "true"
@@ -121,8 +123,15 @@ jobs:
       - name: Install system dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core espeak-ng
 
-      - name: Install project dependencies
+      - name: Install CPU-only PyTorch (Kokoro runs locally, no GPU needed)
+        run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Install project dependencies (dev + whisper)
         run: pip install -e ".[dev,whisper]"
+      - name: Install Kokoro (own step, non-fatal)
+        continue-on-error: true
+        run: pip install -e ".[kokoro]"
+      - name: Cache Kokoro model download
+        run: python -c "from kokoro import KPipeline; KPipeline(lang_code='a')" || true
 
       - name: Write YouTube OAuth credentials
         env:

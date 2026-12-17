@@ -78,24 +78,45 @@ def test_research_summary_token_cap():
                 "channel": "Zack D. Films",
                 "subscriber_ok": True,
                 "subscribers": 2_000_000,
-                "median_views": 50_000,
                 "shorts": [
-                    {"title": "A surprising extinct bird discovery", "views_per_day": 1200.0, "vs_channel_median": 2.4},
-                    {"title": "The ocean mystery nobody explains", "views_per_day": 900.0, "vs_channel_median": 1.8},
+                    {"title": "A surprising extinct bird discovery", "stats": {"views": 120000}, "vs_group_median": 2.4},
+                    {"title": "The ocean mystery nobody explains", "stats": {"views": 90000}, "vs_group_median": 1.8},
                 ],
+                "long_form": [],
+                "shorts_sample": 2,
+                "shorts_median": 100000,
             }
-        ]
+        ],
+        "date": "2026-12-14",
     }
     summary = research_summary(report)
     assert summary
-    assert len(summary.split()) <= 300  # compact prompt budget
+    assert len(summary.split()) <= 150  # under 150 words, labeled as hypotheses
     assert "Zack D. Films" in summary
+    assert "Hypothesis" in summary
+
+
+def test_research_failed_writes_empty_report(tmp_path):
+    """Failed research (no authorization) writes an empty report instead of crashing."""
+    from purffle_shorts.outlier_lab import Researcher
+    from purffle_shorts.youtube import NotAuthorized
+
+    class Boom:
+        def __getattr__(self, name):
+            raise NotAuthorized("no token")
+
+    s = Settings(data_dir=str(tmp_path))
+    report = Researcher(s, yt=Boom()).refresh()
+    assert report["channels"] == []
+    assert (tmp_path / "research" / "latest.json").exists()
+
+
 def test_research_context_missing_and_used(tmp_path):
     s = Settings(data_dir=str(tmp_path))
     summary, msg = research_context(s)
     assert summary == ""
     assert msg == "research: fallback (missing report)"
-    p = tmp_path / "data" / "research" / "latest.json"
+    p = tmp_path / "research" / "latest.json"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text('{"channels": [], "date": "2026-12-14"}', encoding="utf-8")
     summary, msg = research_context(s)
@@ -107,8 +128,10 @@ def test_research_context_missing_and_used(tmp_path):
                 "channel": "Zack D. Films",
                 "subscriber_ok": True,
                 "subscribers": 2000000,
-                "median_views": 50000,
-                "shorts": [{"title": "Extinct bird found", "views_per_day": 1000.0, "vs_channel_median": 2.0}],
+                "shorts": [{"title": "Extinct bird found", "stats": {"views": 1000}, "vs_group_median": 2.0}],
+                "long_form": [],
+                "shorts_sample": 1,
+                "shorts_median": 1000,
             }
         ],
         "date": "2026-12-14",
@@ -117,7 +140,6 @@ def test_research_context_missing_and_used(tmp_path):
     summary, msg = research_context(s)
     assert summary
     assert msg == "research: used 2026-12-14"
-
 
 def test_set_thumbnail_called_once_after_processing(tmp_path, monkeypatch):
     from purffle_shorts.thumbnail import set_thumbnail

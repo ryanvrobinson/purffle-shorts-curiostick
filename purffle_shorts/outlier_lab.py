@@ -16,10 +16,15 @@ from __future__ import annotations
 import csv
 import io
 import json
+import logging
 import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from .utils import redact
+
+log = logging.getLogger("purffle")
 
 MAX_BYTES = 5 * 1024 * 1024   # 5 MB cap on the pasted CSV text
 MAX_ROWS = 2000               # row cap
@@ -188,7 +193,17 @@ MAX_CHANNELS = 3
 MAX_SHORTS_PER_CHANNEL = 20
 MAX_SUMMARY_TOKENS = 300
 
-DEFAULT_CHANNEL_TARGETS = ["Zack D. Films", "Extinct Zoo"]
+DEFAULT_CHANNEL_TARGETS = ["@zackdfilms", "@ExtinctZoo"]
+
+MIN_AGE_DAYS = 7              # skip uploads younger than a week
+SHORT_MAX_SECONDS = 60        # <= 60s is a Short
+LONG_FORM_MIN_SECONDS = 180   # > 180s is long-form; 61-180s is unverified and excluded
+MAX_UPLOADS_PER_CHANNEL = 100
+LOW_CONFIDENCE_SAMPLE = 10    # under 10 samples in a group = low confidence
+
+# Title-pattern and posting-pattern logic borrowed (adapted) from
+# mrabr381/open-vidiq (MIT License): only the signal logic is borrowed; no
+# Gemini, no Streamlit, and no copying of scripts or creative assets.
 
 # Fields pulled from a video resource, kept small and always present.
 _VIDEO_STAT_FIELDS = "id,snippet(title,publishedAt,description,tags,thumbnails),statistics(viewCount,likeCount,commentCount),contentDetails(duration)"
@@ -203,7 +218,7 @@ def subscriber_ok(subscribers) -> bool:
 
 
 def _research_path(data_dir: str | Path) -> Path:
-    return Path(data_dir) / RESEARCH_DIR / LATEST_FILENAME
+    return Path(data_dir) / "research" / LATEST_FILENAME
 
 
 def cache_age_days(path: str | Path) -> float | None:
@@ -261,7 +276,7 @@ class Researcher:
 
     def __init__(self, settings, yt=None):
         self.s = settings
-        self.path = _research_path(settings.data_dir)
+        self.path = _research_path(settings.data_path)
         self.yt = yt  # injected service; built lazily from settings when None
         self._yt_built = False
 
@@ -271,16 +286,11 @@ class Researcher:
         if self._yt_built:
             return None
         self._yt_built = True
-        api_key = getattr(self.s, "youtube_api_key", "") or ""
-        if api_key:
-            from googleapiclient.discovery import build
-            try:
-                return build("youtube", "v3", developerKey=api_key, cache_discovery=False)
-            except Exception as e:  # pragma: no cover - network / env
-                log.warning("Research: YouTube Data API key could not build a service: %s", e)
-                return None
+        # Research is OAuth-only (youtube.readonly): no API key path. An
+        # unattended run writes token.json from YOUTUBE_TOKEN_JSON like the
+        # slot workflows do; without it the report comes back empty.
         try:
-            from .youtube import service, NotAuthorized
+            from .youtube import NotAuthorized, service
             return service(self.s, interactive=False)
         except NotAuthorized:
             log.warning("Research: YouTube not authorized; research report will be empty.")
@@ -318,53 +328,61 @@ class Researcher:
 
     # ---------------------------------------------------------------- channel discovery
     def _resolve_channels(self, yt) -> list[dict]:
-        """Turn named targets into channel ids, using search.list at most once."""
-        found: list[dict] = []
-        seen: set[str] = set()
+        """Turn each @handle into a channel with channels.list(forHandle=).
+
+        One read-only channels.list call per handle; each channel must clear
+        MIN_SUBSCRIBERS. Channels are never mixed with each other.
+        """
         from googleapiclient.errors import HttpError
 
-        # Try the named targets directly when they look like handles / channel ids first,
-        # otherwise spend the single search.list call to discover them.
-        search_needed = [t for t in DEFAULT_CHANNEL_TARGETS if not t.startswith("UC")]
-        if search_needed:
+        found: list[dict] = []
+        for handle in DEFAULT_CHANNEL_TARGETS:
             try:
-                resp = yt.search().list(
-                    part="id,snippet", type="channel", q=" | ".join(search_needed),
-                    maxResults=10,
+                resp = yt.channels().list(
+                    part="id,snippet,statistics",
+                    forHandle=handle,
                 ).execute()
-                for item in resp.get("items") or []:
-                    sn = item.get("snippet") or {}
-                    cid = (item.get("id") or {}).get("channelId")
-                    name = sn.get("title") or ""
-                    if cid and cid not in seen and self._name_matches(name, search_needed):
-                        seen.add(cid)
-                        found.append({"channel": name, "channel_id": cid})
             except HttpError as e:
-                log.warning("Research channel discovery failed: %s", e)
-
-        # Fallback channel ids for the two named targets when discovery found nothing.
-        # These are placeholders that channels.list will confirm or reject.
-        for name in DEFAULT_CHANNEL_TARGETS:
-            if len(found) >= MAX_CHANNELS:
-                break
-            # Cannot resolve a name to an id without search; skip rather than invent.
+                log.warning("Research channels.list(forHandle=%s) failed: %s", handle, e)
+                continue
+            items = resp.get("items") or []
+            if not items:
+                log.warning("Research: no channel found for handle %s", handle)
+                continue
+            resource = items[0]
+            sn = resource.get("snippet") or {}
+            stats = resource.get("statistics") or {}
+            cid = resource.get("id")
+            subscribers = _parse_number(stats.get("subscriberCount")) or 0
+            if subscribers < MIN_SUBSCRIBERS:
+                log.info("Research: %s (%s) has %s subscribers (below %d); skipping",
+                         sn.get("title") or handle, cid, subscribers, MIN_SUBSCRIBERS)
+                continue
+            found.append({
+                "channel": sn.get("title") or handle,
+                "channel_id": cid,
+                "subscribers": subscribers,
+                "handle": handle,
+                "url": f"https://www.youtube.com/channel/{cid}",
+            })
+        found.sort(key=lambda c: -c["subscribers"])
+        for c in found:
+            log.info("Research channel resolved: %s (%s subscribers) -> %s (%s)",
+                     c["channel"], c["subscribers"], c["handle"], c["url"])
         return found
-
-    @staticmethod
-    def _name_matches(channel_title: str, targets: list[str]) -> bool:
-        title = (channel_title or "").lower()
-        return any(t.lower() in title for t in targets)
 
     # ---------------------------------------------------------------- one channel
     def _research_channel(self, yt, target: dict) -> dict | None:
         from googleapiclient.errors import HttpError
         cid = target["channel_id"]
         try:
-            ch = yt.channels().list(part="id,snippet,contentDetails,statistics", id=cid).execute()
+            resource = yt.channels().list(
+                part="id,snippet,contentDetails,statistics", id=cid,
+            ).execute()
         except HttpError as e:
             log.warning("Research channels.list failed for %s: %s", cid, e)
             return None
-        items = ch.get("items") or []
+        items = resource.get("items") or [] if isinstance(resource, dict) else []
         if not items:
             return None
         resource = items[0]
@@ -372,38 +390,69 @@ class Researcher:
         stats = resource.get("statistics") or {}
         subscribers = _parse_number(stats.get("subscriberCount"))
         if subscribers is None or not subscriber_ok(subscribers):
-            log.info("Research: %s has %s subscribers (below %d); skipping", target["channel"], subscribers, MIN_SUBSCRIBERS)
+            log.info("Research: %s has %s subscribers (below %d); skipping",
+                     target["channel"], subscribers, MIN_SUBSCRIBERS)
             return None
         uploads = (resource.get("contentDetails") or {}).get("relatedPlaylists", {}).get("uploads")
-        shorts = self._channel_shorts(yt, uploads) if uploads else []
-        ranked = self._rank_shorts(shorts)
+        if not uploads:
+            return None
+        video_ids = self._upload_video_ids(yt, uploads)
+        if not video_ids:
+            return None
+        now = datetime.now(timezone.utc)
+        shorts: list[dict] = []
+        long_form: list[dict] = []
+        for item in self._video_details(yt, video_ids):
+            entry = self._build_entry(item, now)
+            if entry is None:
+                continue  # too young, or unverified 61-180s, or unparsable
+            (shorts if entry["format"] == "short" else long_form).append(entry)
+        # Never mix formats: rank Shorts and long-form against their own medians.
+        shorts = self._rank_group(shorts, "short")
+        long_form = self._rank_group(long_form, "long_form")
         return {
             "channel": sn.get("title") or target["channel"],
             "channel_id": cid,
             "subscribers": subscribers,
             "subscriber_ok": True,
             "url": f"https://www.youtube.com/channel/{cid}",
-            "median_views": self._median([s["stats"].get("views") or 0 for s in ranked]),
-            "shorts": ranked,
+            "handle": target.get("handle", ""),
+            "shorts": shorts,
+            "long_form": long_form,
+            "shorts_sample": len(shorts),
+            "long_form_sample": len(long_form),
+            "shorts_median": self._median([s["stats"].get("views") or 0 for s in shorts]),
+            "long_form_median": self._median([s["stats"].get("views") or 0 for s in long_form]),
         }
 
-    def _channel_shorts(self, yt, uploads_playlist: str) -> list[dict]:
+    def _upload_video_ids(self, yt, uploads_playlist: str) -> list[str]:
+        """Collect up to MAX_UPLOADS_PER_CHANNEL upload ids, newest first."""
         from googleapiclient.errors import HttpError
-        video_ids: list[str] = []
-        try:
-            resp = yt.playlistItems().list(
-                part="snippet", playlistId=uploads_playlist, maxResults=50,
-            ).execute()
+        ids: list[str] = []
+        next_page_token = None
+        while len(ids) < MAX_UPLOADS_PER_CHANNEL:
+            try:
+                resp = yt.playlistItems().list(
+                    part="snippet", playlistId=uploads_playlist,
+                    maxResults=min(50, MAX_UPLOADS_PER_CHANNEL - len(ids)),
+                    pageToken=next_page_token,
+                ).execute()
+            except HttpError as e:
+                log.warning("Research playlistItems.list failed: %s", e)
+                break
             for item in resp.get("items") or []:
                 vid = (item.get("snippet") or {}).get("resourceId", {}).get("videoId")
                 if vid:
-                    video_ids.append(vid)
-        except HttpError as e:
-            log.warning("Research playlistItems.list failed: %s", e)
-            return []
-        if not video_ids:
-            return []
-        shorts: list[dict] = []
+                    ids.append(vid)
+            next_page_token = resp.get("nextPageToken")
+            if not next_page_token:
+                break
+        return ids
+
+    def _video_details(self, yt, video_ids: list[str]) -> list[dict]:
+        """Fetch snippet/statistics/contentDetails for the ids (batched, read-only)."""
+        from googleapiclient.errors import HttpError
+        items: list[dict] = []
         for i in range(0, len(video_ids), 50):
             batch = video_ids[i:i + 50]
             try:
@@ -411,39 +460,84 @@ class Researcher:
             except HttpError as e:
                 log.warning("Research videos.list failed: %s", e)
                 continue
-            for item in resp.get("items") or []:
-                sn = item.get("snippet") or {}
-                st = item.get("statistics") or {}
-                cd = item.get("contentDetails") or {}
-                duration = _parse_duration_iso(cd.get("duration"))
-                if duration > 60:
-                    continue  # not a Short
-                shorts.append({
-                    "video_id": item["id"],
-                    "title": sn.get("title") or "",
-                    "url": f"https://youtube.com/shorts/{item['id']}",
-                    "published_at": sn.get("publishedAt") or "",
-                    "stats": {
-                        "views": _parse_number(st.get("viewCount")) or 0,
-                        "likes": _parse_number(st.get("likeCount")) or 0,
-                        "comments": _parse_number(st.get("commentCount")) or 0,
-                        "duration": duration,
-                    },
-                    "description": sn.get("description") or "",
-                    "hashtags": _hashtags(sn.get("description") or ""),
-                    "tags": list(sn.get("tags") or []),
-                    "thumbnail": (
-                        (sn.get("thumbnails") or {}).get("maxres") or
-                        (sn.get("thumbnails") or {}).get("high") or
-                        (sn.get("thumbnails") or {}).get("medium") or {}
-                    ).get("url", ""),
-                    "opening_hook": "",
-                    "narration": "unavailable",
-                    "thumbnail_notes": "",
-                    "patterns": [],
-                    "curiosity_gap": "",
-                })
-        return shorts
+            items.extend(resp.get("items") or [])
+        return items
+
+    def _build_entry(self, item: dict, now: datetime) -> dict | None:
+        """Build one report entry, or None when it must be excluded.
+
+        Skips uploads under MIN_AGE_DAYS and the unverified 61-180s band.
+        Never mixes formats: the caller separates Shorts from long-form.
+        """
+        sn = item.get("snippet") or {}
+        st = item.get("statistics") or {}
+        cd = item.get("contentDetails") or {}
+        duration = _parse_duration_iso(cd.get("duration"))
+        published_at = sn.get("publishedAt") or ""
+        try:
+            published = datetime.fromisoformat(published_at.replace("Z", "+00:00"))
+            age_days = max(0.0, (now - published).total_seconds() / 86400.0)
+        except ValueError:
+            age_days = float("inf")
+        if age_days < MIN_AGE_DAYS:
+            return None
+        if duration <= SHORT_MAX_SECONDS:
+            fmt = "short"
+        elif duration <= LONG_FORM_MIN_SECONDS:
+            return None  # unverified band: excluded
+        else:
+            fmt = "long_form"
+        vid = item.get("id", "")
+        return {
+            "video_id": vid,
+            "title": sn.get("title") or "",
+            "url": f"https://youtube.com/shorts/{vid}" if fmt == "short" else f"https://youtube.com/watch?v={vid}",
+            "published_at": published_at,
+            "age_days": round(age_days, 1),
+            "format": fmt,
+            "stats": {
+                "views": _parse_number(st.get("viewCount")) or 0,
+                "likes": _parse_number(st.get("likeCount")) or 0,
+                "comments": _parse_number(st.get("commentCount")) or 0,
+                "duration": duration,
+            },
+            "description": sn.get("description") or "",
+            "hashtags": _hashtags(sn.get("description") or ""),
+            "tags": list(sn.get("tags") or []),
+            "thumbnail": (
+                (sn.get("thumbnails") or {}).get("maxres") or
+                (sn.get("thumbnails") or {}).get("high") or
+                (sn.get("thumbnails") or {}).get("medium") or {}
+            ).get("url", ""),
+            "patterns": [],
+            "posting_pattern": self._posting_pattern(published_at),
+            "vs_group_median": 0.0,
+            "sample_size": 0,
+            "low_confidence": False,
+        }
+
+    def _rank_group(self, group: list[dict], fmt: str) -> list[dict]:
+        """Rank one format group against its own median; tag sample confidence."""
+        views = [s["stats"].get("views") or 0 for s in group]
+        median = self._median(views)
+        sample = len(group)
+        low_confidence = sample < LOW_CONFIDENCE_SAMPLE
+        for s in group:
+            s["vs_group_median"] = round(s["stats"]["views"] / median, 2) if median else 0.0
+            s["sample_size"] = sample
+            s["low_confidence"] = low_confidence
+            s["patterns"] = self._title_patterns(s["title"])
+        group.sort(key=lambda s: s["stats"]["views"], reverse=True)
+        return group
+
+    @staticmethod
+    def _posting_pattern(published_at: str) -> str:
+        """Day-of-week and hour an upload went out (open-vidiq-style posting signal)."""
+        try:
+            published = datetime.fromisoformat(published_at.replace("Z", "+00:00"))
+        except ValueError:
+            return ""
+        return published.strftime("%A %H:%M")
 
     @staticmethod
     def _median(values: list[float]) -> float:
@@ -453,28 +547,6 @@ class Researcher:
         n = len(ordered)
         mid = n // 2
         return ordered[mid] if n % 2 else (ordered[mid - 1] + ordered[mid]) / 2
-
-    def _rank_shorts(self, shorts: list[dict]) -> list[dict]:
-        now = datetime.now(timezone.utc)
-        for s in shorts:
-            age_days = 1.0
-            if s["published_at"]:
-                try:
-                    published = datetime.fromisoformat(s["published_at"].replace("Z", "+00:00"))
-                    age_days = max(1.0, (now - published).total_seconds() / 86400.0)
-                except ValueError:
-                    pass
-            s["views_per_day"] = round((s["stats"].get("views") or 0) / age_days, 2)
-        median = self._median([s["views_per_day"] for s in shorts])
-        for s in shorts:
-            s["vs_channel_median"] = round(s["views_per_day"] / median, 2) if median else 0.0
-        shorts.sort(key=lambda s: s["views_per_day"], reverse=True)
-        shorts = shorts[:MAX_SHORTS_PER_CHANNEL]
-        for s in shorts:
-            s["patterns"] = self._title_patterns(s["title"])
-            s["opening_hook"] = self._opening_hook(s["title"], s["description"])
-            s["curiosity_gap"] = self._curiosity_gap(s["title"], s["description"])
-        return shorts
 
     @staticmethod
     def _title_patterns(title: str) -> list[str]:
@@ -509,10 +581,11 @@ class Researcher:
         return ""
 
 
-def research_summary(report: dict | None, max_tokens: int = MAX_SUMMARY_TOKENS) -> str:
-    """Compact, <=300-token summary of the research report for the script prompt.
+def research_summary(report: dict | None, max_words: int = 140) -> str:
+    """Compact, <=140-word summary of the research report for the script prompt.
 
-    Returns ``""`` when there is nothing usable.
+    Labeled as hypotheses (never verified fact). Returns ``""`` when there is
+    nothing usable.
     """
     if not report or not report.get("channels"):
         return ""
@@ -520,18 +593,24 @@ def research_summary(report: dict | None, max_tokens: int = MAX_SUMMARY_TOKENS) 
     for ch in report["channels"]:
         if not ch.get("subscriber_ok"):
             continue
-        line = f"{ch['channel']} ({ch.get('subscribers', 0):,} subs; median {ch.get('median_views', 0):,.0f} views)"
-        tops = []
-        for s in ch.get("shorts", [])[:3]:
-            tops.append(
-                f"'{s['title']}' (~{s.get('views_per_day', 0):,.0f} views/day, "
-                f"{s.get('vs_channel_median', 0):.1f}x median)"
-            )
-        if tops:
-            line += "; top Shorts: " + "; ".join(tops)
-        parts.append(line)
+        lines = [f"Hypothesis: {ch['channel']} ({ch.get('subscribers', 0):,} subs)"]
+        for key, label in (("shorts", "Shorts"), ("long_form", "long-form")):
+            group = ch.get(key) or []
+            if not group:
+                continue
+            median = ch.get(f"{key}_median") or 0
+            sample = ch.get(f"{key}_sample") or len(group)
+            conf = "low confidence" if sample < LOW_CONFIDENCE_SAMPLE else ""
+            top = group[0]
+            bit = f"{label}: {sample} sample(s)"
+            if conf:
+                bit += f" ({conf})"
+            bit += f", median ~{median:,.0f} views"
+            bit += f"; top '{top['title']}' ({top['stats']['views']:,} views, {top.get('vs_group_median', 0):.1f}x median)"
+            lines.append(bit)
+        parts.append("; ".join(lines))
     summary = " | ".join(parts)
-    return _truncate_tokens(summary, max_tokens)
+    return _truncate_tokens(summary, max_words)
 
 
 def research_context(settings) -> tuple[str, str]:

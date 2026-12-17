@@ -312,7 +312,8 @@ class OpenAICompatible(Provider):
         return ("integrate.api.nvidia.com" in self.base_url.lower()
                 and "nemotron" in self.model.lower())
 
-    def complete(self, system, user, *, schema=None, temperature=0.9, max_tokens=4000) -> str:
+    def complete(self, system, user, *, schema=None, temperature=0.9, max_tokens=4000,
+                 counter: list[int] | None = None, max_requests: int = 0) -> str:
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -343,6 +344,17 @@ class OpenAICompatible(Provider):
         attempt = 0
         total_429_wait = 0.0
         while True:
+            # Count every HTTP attempt, including internal 429 retries, and stop
+            # within the per-video budget so a rate-limit storm cannot burn
+            # unlimited requests. Check before incrementing so requests_made never
+            # exceeds the number of HTTP calls actually made.
+            if counter is not None:
+                if max_requests > 0 and counter[0] >= max_requests:
+                    raise LLMError(
+                        f"{self}: LLM request budget spent ({max_requests} HTTP attempts "
+                        "this video, retries included); stopping before any further call."
+                    )
+                counter[0] += 1
             try:
                 started = time.perf_counter()
                 r = http().post(f"{self.base_url}/chat/completions", json=payload, headers=headers,
@@ -365,7 +377,8 @@ class OpenAICompatible(Provider):
                 if "response_format" in error_msg or "json_validate" in error_msg:
                     self._json_mode = False
                     return self.complete(system, user, schema=schema,
-                                         temperature=temperature, max_tokens=max_tokens)
+                                         temperature=temperature, max_tokens=max_tokens,
+                                         counter=counter, max_requests=max_requests)
                 raise
             except RuntimeError as e:
                 # raise_for_status raises RuntimeError for retryable HTTP errors
@@ -447,7 +460,8 @@ class AnthropicProvider(Provider):
         # With no explicit key the SDK resolves ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN / `ant auth login`.
         self.client = anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
 
-    def complete(self, system, user, *, schema=None, temperature=0.9, max_tokens=4000) -> str:
+    def complete(self, system, user, *, schema=None, temperature=0.9, max_tokens=4000,
+                 counter: list[int] | None = None, max_requests: int = 0) -> str:
         a = self._anthropic
         kwargs: dict[str, Any] = {
             "model": self.model,
@@ -463,6 +477,13 @@ class AnthropicProvider(Provider):
         if output_config:
             kwargs["output_config"] = output_config
         # Sampling params (temperature) are rejected by current Claude models, so none are sent.
+        if counter is not None:
+            if max_requests > 0 and counter[0] >= max_requests:
+                raise LLMError(
+                    f"{self}: LLM request budget spent ({max_requests} HTTP attempts "
+                    "this video, retries included); stopping before any further call."
+                )
+            counter[0] += 1
         try:
             if _CLAUDE_FALLBACK_MODELS.match(self.model):
                 resp = self.client.beta.messages.create(
@@ -566,7 +587,8 @@ class GeminiProvider(Provider):
             return False, f"Gemini API error ({message})"
         return False, f"request failed ({message})"
 
-    def complete(self, system, user, *, schema=None, temperature=0.9, max_tokens=4000) -> str:
+    def complete(self, system, user, *, schema=None, temperature=0.9, max_tokens=4000,
+                 counter: list[int] | None = None, max_requests: int = 0) -> str:
         kwargs: dict[str, Any] = {
             "system_instruction": system,
             "temperature": temperature,
@@ -578,6 +600,13 @@ class GeminiProvider(Provider):
         config = self._types.GenerateContentConfig(**kwargs)
 
         def call() -> str:
+            if counter is not None:
+                if max_requests > 0 and counter[0] >= max_requests:
+                    raise LLMError(
+                        f"{self}: LLM request budget spent ({max_requests} HTTP attempts "
+                        "this video, retries included); stopping before any further call."
+                    )
+                counter[0] += 1
             try:
                 started = time.perf_counter()
                 resp = self.client.models.generate_content(
@@ -637,6 +666,8 @@ class LLM:
 
     def __init__(self, settings: Settings):
         self.settings = settings
+        self.max_requests = max(0, int(settings.llm_max_requests))
+        self.requests_made = 0  # HTTP attempts this video (retries included)
         primary = resolve_provider_name(settings)
         names = [primary] + [n for n in settings.llm_fallbacks if n != primary]
         self.providers: list[Provider] = []
@@ -654,6 +685,15 @@ class LLM:
     @property
     def label(self) -> str:
         return str(self.providers[0])
+
+    @property
+    def requests_left(self) -> int:
+        """HTTP attempts still available this video (huge when the cap is disabled)."""
+        max_requests = getattr(self, "max_requests", 0)
+        requests_made = getattr(self, "requests_made", 0)
+        if max_requests <= 0:
+            return 10 ** 9
+        return max(0, max_requests - requests_made)
 
     def complete_json(self, system: str, user: str, schema: dict | None = None,
                       max_tokens: int = 4000) -> dict[str, Any]:
@@ -677,14 +717,30 @@ class LLM:
                     limits.append(min(max_tokens * 2, 16000))
             for attempt, token_limit in enumerate(limits):
                 total_attempts += 1
+                max_requests = getattr(self, "max_requests", 0)
+                requests_made = getattr(self, "requests_made", 0)
+                if max_requests > 0 and requests_made >= max_requests:
+                    raise LLMError(
+                        "LLM request budget spent "
+                        f"({max_requests} HTTP attempts this video, retries included); "
+                        "no more LLM calls will be made for this video.")
+                # Shared mutable counter so internal 429 retries inside a provider count
+                # toward the per-video budget alongside the initial attempt.
+                counter = [requests_made]
+                log.info(
+                    "LLM request %d/%d (this video): %s, attempt %d, token_limit %d",
+                    requests_made + 1, max_requests, p, attempt + 1, token_limit,
+                )
                 # The retry is a genuinely different request: drop forced JSON mode (some endpoints
                 # return an empty body when JSON mode is required) and rely on the extract_json
                 # parser instead, on top of the larger token budget. Never the same call twice.
                 attempt_schema = None if attempt > 0 else (schema if schema is not None else {})
-                def _call(p=p, token_limit=token_limit, attempt_schema=attempt_schema):
+                def _call(p=p, token_limit=token_limit, attempt_schema=attempt_schema,
+                          counter=counter, max_requests=max_requests):
                     try:
                         return p.complete(system, user, schema=attempt_schema,
-                                          max_tokens=token_limit, temperature=self.settings.llm_temperature)
+                                          max_tokens=token_limit, temperature=self.settings.llm_temperature,
+                                          counter=counter, max_requests=max_requests)
                     except LLMError as e:
                         if "empty reply" in str(e).lower():
                             raise PermanentError(str(e)) from e
@@ -692,17 +748,19 @@ class LLM:
                 try:
                     text = with_retries(_call, attempts=1, label=f"LLM {p}")
                     result = extract_json(text)
+                    self.requests_made = counter[0]
                     if p is not self.providers[0]:
                         log.info("Used fallback LLM %s", p)
                     total_elapsed = time.perf_counter() - total_started
                     log.info(
-                        "%s complete_json in %.2fs: %d attempts, "
+                        "%s complete_json in %.2fs: %d attempts (%d spent this video), "
                         "input_words~%d output_words~%d",
-                        self, total_elapsed, total_attempts,
+                        self, total_elapsed, total_attempts, self.requests_made,
                         len(system.split()) + len(user.split()), len(str(result).split()),
                     )
                     return result
                 except Exception as e:
+                    self.requests_made = counter[0]
                     message = str(e).lower()
                     is_incomplete = ("empty reply" in message or "model did not return valid json" in message or "truncated" in message)
                     if attempt == 0 and is_incomplete and len(limits) > 1:

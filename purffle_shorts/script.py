@@ -163,6 +163,7 @@ class Script:
     sources: list[str] = field(default_factory=list)  # source references when research material was supplied
     verification_report: dict | None = None  # claim-based fact verification report (Phase 2)
     breakdown: dict[str, int] | None = None  # last Script Doctor rubric score breakdown (category -> points)
+    series_part: str = ""  # "Part X of N" when this script is one episode of a series
 
     @property
     def narration(self) -> str:
@@ -234,6 +235,24 @@ def _format_rules(style: str) -> str:
     return "- speaker is always \"A\" (one narrator). cast: [\"Narrator\"].\n"
 
 
+# Creative direction borrowed (adapted) from the youtube-agent-skill project
+# (Jakeschincariol/youtube-agent-skill, MIT License): its hook-first,
+# payoff-driven Shorts structure informed the guidance below. CurioStick keeps
+# SCRIPT_SCHEMA, validate_opening_hook() and the Script Doctor unchanged, and
+# does not use hookscore.py to choose or reject hooks.
+_CREATIVE_DIRECTION = (
+    "Creative direction: treat the opening as a promise. Internally weigh "
+    "several hooks, then make the first narration line deliver the chosen hook "
+    "with no intro, no greeting, no \"Did you know?\" -- start mid-story. Write "
+    "mysterious, warm storytelling in short spoken sentences, one concrete "
+    "image per line. Every claim must be supportable; frame the unknown as a "
+    "question, never as certainty. End with a real payoff that answers the "
+    "opening, not a fade-out. Title and hook_text must be accurate to what the "
+    "video actually shows (no overstated mystery). Visuals: cinematic, "
+    "photorealistic, dark, realistic light; match each image_prompt to its "
+    "exact narration line."
+)
+
 def build_prompt(subject: str, style: str, settings: Settings, avoid: list[str], context: str = "",
                  insights: str = "") -> tuple[str, str]:
     lang = LANGUAGES.get(settings.language, settings.language)
@@ -281,6 +300,8 @@ Language: {lang} for narration, title, hook_text, cast and description. search_q
 - description: a concise, accurate summary and one relevant question. No hashtags.
 - hashtags: 3-5 relevant hashtags. tags: 8-15 search keywords.
 - category: one of {", ".join(CATEGORIES)}.
+{_CREATIVE_DIRECTION}
+
 {src_rule}Return JSON with keys: topic, title, hook_text, angle, hooks (exactly three strings), selected_hook, cast, scenes (array of {{speaker, narration, search_query, image_prompt, visual_description}}), description, hashtags, tags, category, sources (when background information was supplied).
 - HARD LIMIT: Narration total must stay within {int(words * 0.9)}–{int(words * 1.1)} words across exactly {n_scenes} scenes. No filler, no padding, no extra scenes.
 """
@@ -397,6 +418,7 @@ def normalize(data: dict, subject: str, style: str, language: str) -> Script:
         hooks=[str(h).strip() for h in (data.get("hooks") or []) if str(h).strip()][:3],
         selected_hook=str(data.get("selected_hook") or "").strip(),
         sources=[str(s).strip() for s in (data.get("sources") or []) if str(s).strip()],
+        series_part=str(data.get("series_part") or "").strip(),
         verification_report=data.get("verification_report"),
         breakdown=data.get("breakdown"),
     )

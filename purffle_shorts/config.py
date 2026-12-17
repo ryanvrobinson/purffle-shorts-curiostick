@@ -159,6 +159,7 @@ class Settings:
     llm_temperature: float = 0.9
     anthropic_effort: str = ""        # low|medium|high|xhigh|max (blank = API default)
     gemini_api_key: str = ""          # GEMINI_API_KEY (or GOOGLE_API_KEY) — never logged
+    llm_max_requests: int = 8         # HTTP attempts per video, retries included; 0 disables the cap
     script_review: str = "rewrite"    # off|score|rewrite — the Script Doctor's second pass
     script_quality_threshold: int = 50   # Script Doctor 2.0 acceptance target (0-100)
     learn_from_stats: bool = False    # show the LLM which of your videos got the most / fewest views
@@ -359,6 +360,7 @@ class Settings:
             llm_temperature=_float("LLM_TEMPERATURE", d.llm_temperature),
             anthropic_effort=_env("ANTHROPIC_EFFORT").lower(),
             gemini_api_key=_env("GEMINI_API_KEY", "", "GOOGLE_API_KEY"),
+            llm_max_requests=_int("LLM_MAX_REQUESTS", d.llm_max_requests),
             script_review=_env("SCRIPT_REVIEW", d.script_review).lower(),
             script_quality_threshold=_int("SCRIPT_QUALITY_THRESHOLD", d.script_quality_threshold),
             learn_from_stats=_bool(_env("LEARN_FROM_STATS", "false")),

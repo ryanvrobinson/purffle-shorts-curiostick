@@ -270,3 +270,64 @@ def test_synthesize_sends_expanded_text_but_keeps_caption_tokens(tmp_path, monke
     assert calls == ["The gee pee you is fast."]
     assert [w.text for w in speech.words] == ["The", "GPU", "is", "fast."]
     assert (speech.words[1].start, speech.words[1].end) == (0.1, 0.4)
+
+
+# ------------------------------------------------------------------ kokoro voice selection
+
+
+def test_kokoro_voice_selection_uses_tts_voice():
+    settings = Settings(tts_engine="kokoro", tts_voice="am_fenrir")
+    assert tts._pick_voice(settings, "am_michael") == "am_fenrir"
+
+
+def test_kokoro_defaults_to_am_fenrir():
+    settings = Settings(tts_engine="kokoro")
+    assert tts._pick_voice(settings, "am_michael") == "am_fenrir"
+
+
+def test_kokoro_defaults_to_am_fenrir_even_when_language_defaults_differ():
+    settings = Settings(tts_engine="kokoro", language="es")
+    assert tts._pick_voice(settings, "am_michael") == "am_fenrir"
+
+
+def test_kokoro_rejects_edge_voice_names():
+    settings = Settings(tts_engine="kokoro", tts_voice="en-US-AndrewMultilingualNeural")
+    assert tts._pick_voice(settings, "am_michael") == "am_fenrir"
+
+
+def test_kokoro_voice_name_validation():
+    assert tts._is_kokoro_voice("am_fenrir") is True
+    assert tts._is_kokoro_voice("af_heart") is True
+    assert tts._is_kokoro_voice("am_michael") is True
+    assert tts._is_kokoro_voice("en-US-AndrewMultilingualNeural") is False
+    assert tts._is_kokoro_voice("") is False
+    assert tts._is_kokoro_voice("Am_Fenrir") is False
+
+
+def test_kokoro_failure_clears_voice_for_edge_fallback(tmp_path, monkeypatch):
+    """Kokoro failing falls back to Edge with the Kokoro voice cleared so Edge
+    speaks its own default instead of a Kokoro name it cannot render."""
+    settings = Settings(data_dir=str(tmp_path / "data"), tts_engine="kokoro",
+                        tts_voice="am_fenrir", tts_voice_b="af_heart", offline=False)
+    studio = Studio(settings)
+    script = offline_script("a space fact", settings, "facts")
+    work = tmp_path / "work"
+    work.mkdir()
+    audio = work / "voice.wav"
+    _write_silence(audio)
+    edge_speech = _valid_speech(audio, engine="edge", voice="en-US-AndrewMultilingualNeural")
+    calls = []
+
+    def synthesize(text, out_dir, config):
+        calls.append((config.tts_engine, config.tts_voice, config.tts_voice_b))
+        if config.tts_engine == "kokoro":
+            raise RuntimeError("kokoro is down")
+        return edge_speech
+
+    monkeypatch.setattr(tts, "synthesize", synthesize)
+    result = studio._speak(script, work, settings)
+
+    assert calls[0] == ("kokoro", "am_fenrir", "af_heart"), calls
+    assert calls[1] == ("edge", "", ""), calls  # voice cleared on fallback
+    assert result.engine == "edge"
+    assert result.duration > 0
