@@ -664,3 +664,26 @@ def test_llm_max_requests_default_and_env(monkeypatch):
     assert Settings().llm_max_requests == 8
     monkeypatch.setenv("LLM_MAX_REQUESTS", "3")
     assert Settings(llm_max_requests=int(os.getenv("LLM_MAX_REQUESTS") or "3")).llm_max_requests == 3
+
+
+def test_llm_max_requests_counts_429_retries(monkeypatch):
+    """Each HTTP attempt, including internal 429 retries, counts toward
+    LLM_MAX_REQUESTS and the provider stops within budget."""
+    calls = []
+
+    class S:
+        def post(self, url, json=None, headers=None, timeout=None):
+            calls.append(1)
+            return FakeResp(429, {"error": {"message": "rate limited"}})
+
+    monkeypatch.setattr(L, "http", lambda: S())
+    p = L.OpenAICompatible(L.PRESETS["custom"], "openai/gpt-oss-20b", "k",
+                           "https://api.groq.com/openai/v1")
+    chain = object.__new__(L.LLM)
+    chain.settings, chain.providers = Settings(), [p]
+    chain.max_requests = 2
+    chain.requests_made = 0
+    with pytest.raises(L.LLMError, match="request budget spent"):
+        chain.complete_json("s", "u")
+    assert chain.requests_made == 2  # both HTTP attempts counted
+    assert len(calls) == 2  # stopped within budget (no third call)
