@@ -50,6 +50,24 @@ jobs:
       - name: Refresh competitor research
         run: python -m purffle_shorts research
 
+      - name: Fail if no videos found for any channel
+        run: |
+          python - <<'PY'
+          import json, sys
+          path = "data/research/latest.json"
+          try:
+              report = json.loads(open(path).read())
+          except FileNotFoundError:
+              print("no research report"); sys.exit(1)
+          total = 0
+          for ch in report.get("channels", []):
+              total += ch.get("shorts_sample", 0) + ch.get("long_form_sample", 0)
+          if total == 0:
+              print("research returned zero videos for every channel; failing")
+              sys.exit(1)
+          print(f"research videos: {total}")
+          PY
+
       - name: Commit research report (JSON only)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

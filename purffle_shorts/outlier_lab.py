@@ -456,7 +456,11 @@ class Researcher:
         for i in range(0, len(video_ids), 50):
             batch = video_ids[i:i + 50]
             try:
-                resp = yt.videos().list(part=_VIDEO_STAT_FIELDS, id=",".join(batch)).execute()
+                resp = yt.videos().list(
+                    part="snippet,statistics,contentDetails",
+                    fields=_VIDEO_STAT_FIELDS,
+                    id=",".join(batch),
+                ).execute()
             except HttpError as e:
                 log.warning("Research videos.list failed: %s", e)
                 continue

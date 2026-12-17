@@ -183,3 +183,30 @@ def test_set_thumbnail_called_once_after_processing(tmp_path, monkeypatch):
     assert captured["set"]["videoId"] == "vid123"
     assert captured["set"]["media_body"] is not None
     assert len(fake.thumbnails().calls) == 1
+
+
+def test_video_details_requests_only_needed_fields():
+    """videos().list must request part snippet/statistics/contentDetails with
+    the exact stat fields, never the full default part set."""
+    from purffle_shorts.outlier_lab import Researcher, _VIDEO_STAT_FIELDS
+
+    captured = {}
+
+    class FakeVideos:
+        def list(self, **kwargs):
+            captured.update(kwargs)
+            return self
+
+        def execute(self):
+            return {"items": []}
+
+    class FakeYT:
+        def videos(self):
+            return FakeVideos()
+
+    researcher = Researcher(Settings())
+    researcher._video_details(FakeYT(), ["vid1", "vid2"])
+
+    assert captured["part"] == "snippet,statistics,contentDetails"
+    assert captured["fields"] == _VIDEO_STAT_FIELDS
+    assert captured["id"] == "vid1,vid2"
