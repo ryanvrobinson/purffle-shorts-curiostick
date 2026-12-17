@@ -313,7 +313,7 @@ class Studio:
                 if hook_issue:
                     log.warning("Post-Doctor hook QC advisory; continuing to render: %s", hook_issue)
 
-            if llm is not None and s.research_verify and llm.requests_left > 0:
+            if llm is not None and s.research_verify and getattr(llm, "requests_left", 10**9) > 0:
                 self._step("research", "fact verification")
                 claims = research.extract_claims_from_script(script, s.language)
                 report = research.verify_script_claims(claims, pick, llm)

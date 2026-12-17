@@ -208,7 +208,7 @@ def test_invalid_json_gets_one_higher_token_retry():
         def __init__(self):
             self.limits = []
 
-        def complete(self, system, user, *, schema=None, temperature=0.9, max_tokens=4000):
+        def complete(self, system, user, *, schema=None, temperature=0.9, max_tokens=4000, **kwargs):
             self.limits.append(max_tokens)
             return "{" if len(self.limits) == 1 else '{"ok": true}'
 
@@ -227,7 +227,7 @@ def test_empty_length_response_gets_bounded_higher_token_retry():
         def __init__(self):
             self.limits = []
 
-        def complete(self, system, user, *, schema=None, temperature=0.9, max_tokens=4000):
+        def complete(self, system, user, *, schema=None, temperature=0.9, max_tokens=4000, **kwargs):
             self.limits.append(max_tokens)
             if len(self.limits) == 1:
                 raise L.LLMError("empty reply (finish_reason=length)")
@@ -343,7 +343,7 @@ def test_nvidia_gpt_oss_retry_is_capped_at_4096_tokens():
         def __init__(self):
             self.limits = []
 
-        def complete(self, system, user, *, schema=None, temperature=0.9, max_tokens=4000):
+        def complete(self, system, user, *, schema=None, temperature=0.9, max_tokens=4000, **kwargs):
             self.limits.append(max_tokens)
             return "{" if len(self.limits) == 1 else '{"ok": true}'
 
