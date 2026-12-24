@@ -443,6 +443,33 @@ def next_available_moment(now: datetime | None = None,
     raise RuntimeError("No future publishing slot found")
 
 
+def next_free_moment(now: datetime | None, history: History,
+                     timezone_name: str = "Asia/Kolkata") -> datetime | None:
+    """The next slot moment at or after ``now`` whose date+slot key is not yet
+    done, so a missed video is never double-booked into an occupied slot and a
+    day never exceeds three releases (one per slot). Returns None when no free
+    slot exists in the lookahead window, in which case the video holds for the
+    next eligible day.
+    """
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo(timezone_name)
+    now = (now or datetime.now(timezone.utc)).astimezone(tz)
+    lead = timedelta(minutes=5)
+    day = now.date()
+    for offset in range(0, 4):  # today plus the following three days
+        d = day + timedelta(days=offset)
+        for slot in (1, 2, 3):
+            hh, mm = (int(x) for x in SLOT_TIMES[slot].split(":"))
+            cand = datetime.combine(d, dtime(hh, mm), tzinfo=tz)
+            if cand < now + lead:
+                continue
+            if history.is_slot_done(History.slot_key(d.isoformat(), slot)):
+                continue
+            return cand
+    return None
+
+
 @dataclass
 class SlotRunResult:
     """Result of running one publishing slot."""
@@ -528,11 +555,40 @@ class SlotAutomation:
                  self.slot, SLOT_TIMES[self.slot], self.run_date,
                  publish_at.isoformat(), publish_at_utc)
 
-        # Slots 1 and 2 never drift into another slot or day. Slot 3 retains its
-        # existing catch-up behavior for compatibility.
-        if (self.slot == 3 and not self.dry_run and publish_at <= now
+        # A late runner must never drop a video. If the nominal publish time has
+        # passed and the slot is not already done, reschedule to the next free
+        # future slot and upload private with a future publishAt so the release
+        # does not depend on the runner. Slots are never double-booked and a day
+        # never exceeds three releases; when no free slot exists the video holds
+        # for the next eligible day.
+        if (not self.dry_run and publish_at <= now
                 and not self.history.is_slot_done(self.key)):
-            catch_up = next_available_moment(now, self.s.timezone)
+            catch_up = next_free_moment(now, self.history, self.s.timezone)
+            if catch_up is None:
+                msg = (
+                    f"Slot {self.slot} for {self.run_date} publish target "
+                    f"{publish_at.isoformat()} is in the past and no future slot "
+                    f"is free; holding for the next eligible day")
+                log.warning(msg)
+                self.history.record_slot(self.key, self.run_date, self.slot,
+                                         publish_at_utc, "missed", error=msg)
+                self.history.update_slot_progress(
+                    self.key, generation_status="not_started",
+                    render_status="not_started",
+                    youtube_upload_status="not_attempted",
+                    youtube_schedule_status="missed",
+                    instagram_status="pending" if self.publish_instagram
+                    else "not_requested",
+                )
+                self.history.record_failure(
+                    self.run_date, self.slot, self.key, None, "schedule", msg,
+                    recoverable=True, rendered=False, uploaded=False,
+                )
+                return SlotRunResult(
+                    ok=False, slot=self.slot, run_date=self.run_date,
+                    key=self.key, publish_at_utc=publish_at_utc,
+                    publish_at_ist=publish_at.isoformat(),
+                    skipped=True, skip_reason=msg, error=msg)
             log.warning(
                 "Slot %s (%s) for %s: publish target %s is in the past; "
                 "catching up at %s",

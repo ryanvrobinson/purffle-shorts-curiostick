@@ -19,6 +19,10 @@ on:
         description: "IST date for this slot; set the original date when retrying a prior run"
         type: string
         default: ""
+      publish_at:
+        description: "Optional explicit future ISO timestamp (IST offset), required to reschedule a missed slot"
+        type: string
+        default: ""
 
 concurrency:
   group: curiostick-all-slots
@@ -34,6 +38,7 @@ jobs:
     env:
       SLOT: "3"
       RUN_DATE_OVERRIDE: ${{ inputs.date }}
+      PUBLISH_AT_OVERRIDE: ${{ inputs.publish_at }}
       # ── LLM — NVIDIA (Nemotron, OpenAI-compatible) ──
       LLM_PROVIDER: "nvidia"
       NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
@@ -117,14 +122,14 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core espeak-ng
 
       - name: Install CPU-only PyTorch (Kokoro runs locally, no GPU needed)
-        run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+        run: pip install "torch==2.6.0+cpu" --index-url https://download.pytorch.org/whl/cpu
       - name: Install project dependencies (dev + whisper)
         run: pip install -e ".[dev,whisper]"
       - name: Install Kokoro (own step, non-fatal)
         continue-on-error: true
-        run: pip install -e ".[kokoro]"
+        run: pip install --no-deps "kokoro>=0.9,<1.0" soundfile>=0.12
       - name: Cache Kokoro model download
-        run: python -c "from kokoro import KPipeline; KPipeline(lang_code='a')" || true
+        run: python -c "from kokoro import KPipeline; KPipeline(lang_code='a')"
 
       - name: Write YouTube OAuth credentials
         env:
@@ -146,6 +151,7 @@ jobs:
           ARGS="--slot ${{ env.SLOT }} --date $RUN_DATE --verbose"
           if [ "${{ inputs.publish }}" = "true" ] || [ "${{ github.event_name }}" = "schedule" ]; then ARGS="$ARGS --publish"; fi
           if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.instagram }}" = "true" ]; then ARGS="$ARGS --instagram"; fi
+          if [ -n "$PUBLISH_AT_OVERRIDE" ]; then ARGS="$ARGS --publish-at \"$PUBLISH_AT_OVERRIDE\"; fi
           set -e
           python -m purffle_shorts daily $ARGS
           exit $?

@@ -1,4 +1,5 @@
 import builtins
+import sys
 from pathlib import Path
 
 import pytest
@@ -304,30 +305,70 @@ def test_kokoro_voice_name_validation():
     assert tts._is_kokoro_voice("Am_Fenrir") is False
 
 
-def test_kokoro_failure_clears_voice_for_edge_fallback(tmp_path, monkeypatch):
-    """Kokoro failing falls back to Edge with the Kokoro voice cleared so Edge
-    speaks its own default instead of a Kokoro name it cannot render."""
+def test_kokoro_failure_fails_clearly_no_edge_substitution(tmp_path, monkeypatch):
+    """A configured Kokoro engine must never be silently substituted with Edge:
+    the attempt fails clearly so it enters the recovery queue."""
     settings = Settings(data_dir=str(tmp_path / "data"), tts_engine="kokoro",
                         tts_voice="am_fenrir", tts_voice_b="af_heart", offline=False)
     studio = Studio(settings)
     script = offline_script("a space fact", settings, "facts")
     work = tmp_path / "work"
     work.mkdir()
-    audio = work / "voice.wav"
-    _write_silence(audio)
-    edge_speech = _valid_speech(audio, engine="edge", voice="en-US-AndrewMultilingualNeural")
-    calls = []
 
     def synthesize(text, out_dir, config):
-        calls.append((config.tts_engine, config.tts_voice, config.tts_voice_b))
         if config.tts_engine == "kokoro":
-            raise RuntimeError("kokoro is down")
-        return edge_speech
+            raise RuntimeError("kokoro is down: torch.jit.script missing")
+        return None
 
     monkeypatch.setattr(tts, "synthesize", synthesize)
-    result = studio._speak(script, work, settings)
+    with pytest.raises(RuntimeError, match="Configured TTS engine 'kokoro' failed and will not be substituted"):
+        studio._speak(script, work, settings)
 
-    assert calls[0] == ("kokoro", "am_fenrir", "af_heart"), calls
-    assert calls[1] == ("edge", "", ""), calls  # voice cleared on fallback
-    assert result.engine == "edge"
-    assert result.duration > 0
+
+def test_kokoro_requires_torch_jit_script(tmp_path, monkeypatch):
+    """torch without torch.jit.script yields a clear, actionable PermanentError
+    naming the torch pin, not a cryptic AttributeError deep in kokoro."""
+    class NoScriptJit:
+        script = None
+    class FakeTorch:
+        __version__ = "2.9.0+broken"
+        jit = NoScriptJit()
+    class FakeKokoro:
+        __version__ = "0.9.1"
+    class FakeNumpy:
+        float32 = "float32"
+        @staticmethod
+        def asarray(audio, dtype=None):
+            return audio
+
+    monkeypatch.setitem(sys.modules, "numpy", FakeNumpy())
+    monkeypatch.setitem(sys.modules, "torch", FakeTorch())
+    monkeypatch.setitem(sys.modules, "kokoro", FakeKokoro())
+    with pytest.raises(PermanentError, match="torch.jit.script"):
+        tts._kokoro("hello world", tmp_path, Settings(tts_engine="kokoro"))
+
+
+def test_kokoro_init_failure_reports_versions(tmp_path, monkeypatch):
+    """Kokoro KPipeline failure is surfaced with torch and kokoro versions."""
+    class FakeTorch:
+        __version__ = "2.6.0+cpu"
+        class jit:
+            @staticmethod
+            def script(fn):
+                return fn
+    class FakeKokoro:
+        __version__ = "0.9.1"
+        class KPipeline:
+            def __init__(self, lang_code):
+                raise RuntimeError("model download blocked")
+    class FakeNumpy:
+        float32 = "float32"
+        @staticmethod
+        def asarray(audio, dtype=None):
+            return audio
+
+    monkeypatch.setitem(sys.modules, "numpy", FakeNumpy())
+    monkeypatch.setitem(sys.modules, "torch", FakeTorch())
+    monkeypatch.setitem(sys.modules, "kokoro", FakeKokoro())
+    with pytest.raises(PermanentError, match="KPipeline failed to initialize"):
+        tts._kokoro("hello world", tmp_path, Settings(tts_engine="kokoro"))

@@ -98,6 +98,14 @@ class Result:
     score: int | None = None
     language: str = ""
     variants: list[Result] = field(default_factory=list)
+    # Text-to-speech record: requested engine, actual engine, voice, fallback
+    # status, narration file and duration (P2-A: configured vs actual engine).
+    tts_engine: str = ""
+    tts_actual_engine: str = ""
+    tts_voice: str = ""
+    tts_fallback: bool = False
+    tts_narration_file: str = ""
+    tts_duration: float = 0.0
 
 
 def quota_day_start() -> str:
@@ -219,6 +227,14 @@ class Studio:
             except Exception as e:
                 last = e
                 log.warning("Voice engine '%s' failed: %s", eng, redact(e))
+                if eng == s.tts_engine and eng != "edge":
+                    # A configured non-default engine (e.g. Kokoro) must never be
+                    # silently substituted with Edge: the user would hear a different
+                    # voice than configured and the failure would be hidden. Fail the
+                    # attempt clearly so it enters the recovery queue instead.
+                    raise RuntimeError(
+                        f"Configured TTS engine '{eng}' failed and will not be substituted: {e}"
+                    ) from e
                 continue
             # Never hand FFmpeg missing, empty, or undecodable narration: a bad
             # audio file is treated as an engine failure and the next engine is tried.
@@ -766,7 +782,10 @@ class Studio:
             took = time.time() - t0
             log.info("Rendered %s (%.1fs video) in %.0fs total -> %s", title, info["duration"], took, video)
             result = Result(True, title, folder, video, "rendered", seconds=took, record_id=rid,
-                            score=script.score, language=s.language)
+                            score=script.score, language=s.language,
+                            tts_engine=s.tts_engine, tts_actual_engine=speech.engine,
+                            tts_voice=speech.voice, tts_fallback=(speech.engine != s.tts_engine),
+                            tts_narration_file=str(speech.audio), tts_duration=speech.duration)
             if upload:
                 # Prevent duplicate publishing: check YouTube for an existing upload
                 # of this slot's video before uploading again.
@@ -890,6 +909,7 @@ class Studio:
                                   json.loads(rec["tags"] or "[]"), meta.get("category_id", "27"),
                                   meta.get("language", self.s.language), publish)
         try:
+            youtube.assert_public_metadata(rec["title"], rec["description"] or "")
             resp = youtube.upload(self.s, Path(rec["video_path"]), body)
         except youtube.QuotaExceeded:
             log.warning("YouTube refused the upload (quota or upload limit) — video #%d queued until midnight Pacific",
@@ -980,15 +1000,14 @@ class Studio:
         folder = Path(rec["folder"])
         meta = json.loads((folder / "metadata.json").read_text()) if (folder / "metadata.json").exists() else {}
         description = rec["description"] or ""
-        if slot is not None and run_date is not None:
-            description += (
-                f"\n\nCurioStick Short — slot {slot} | {run_date} (Asia/Kolkata)"
-                f"\nScheduled to go public at {publish_at.strftime('%H:%M IST')}."
-            )
+        # NOTE: the slot / run-date / publish-time line is internal bookkeeping
+        # (kept in the history record). It must never be appended to the public
+        # description sent to YouTube.
         body = YT.build_body(self.s, rec["title"], description,
                              json.loads(rec["tags"] or "[]"), meta.get("category_id", "27"),
                              meta.get("language", self.s.language), publish_at)
         try:
+            youtube.assert_public_metadata(rec["title"], description)
             resp = YT.upload(self.s, Path(rec["video_path"]), body)
         except YT.QuotaExceeded:
             log.warning("YouTube refused the upload (quota/upload limit) — video #%d queued until midnight Pacific", rid)

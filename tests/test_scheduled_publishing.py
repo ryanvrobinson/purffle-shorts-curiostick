@@ -462,12 +462,12 @@ def test_dry_run_never_publishes(tmp_path, monkeypatch):
     assert calls == []  # nothing uploaded
 
 
-def test_past_slot_is_missed_without_shifting_to_an_unrelated_slot(tmp_path, monkeypatch):
-    """Slots 1 and 2 require an explicit future target after the nominal time passes."""
+def test_past_slot_catches_up_to_next_free_slot(tmp_path, monkeypatch):
+    """A missed slot is kept and rescheduled to the next free future slot
+    instead of being dropped; the video is uploaded private with publishAt so
+    the release does not depend on the runner."""
     history = History(tmp_path / "history.db")
     studio = FakeStudio(tmp_path, history)
-    calls = []
-    monkeypatch.setattr(Y, "upload", lambda settings, video, body: calls.append(body) or {"id": "v"})
     monkeypatch.setattr("purffle_shorts.automation.QualityGate",
                         lambda settings: FakeGate())
 
@@ -478,15 +478,15 @@ def test_past_slot_is_missed_without_shifting_to_an_unrelated_slot(tmp_path, mon
                           dry_run=False, studio=studio, history=history)
     result = auto.run_slot()
 
-    assert result.ok is False
-    assert result.skipped is True
-    assert "missed slot" in result.error
-    assert studio.calls == 0
-    assert studio.upload_calls == []
-    assert calls == []  # upload_scheduled is faked; no direct Y.upload call
+    assert result.ok is True
+    assert result.uploaded is True
+    assert studio.calls == 1
+    assert len(studio.upload_calls) == 1
+    # The release time is a future slot, never the past nominal time.
+    published = datetime.fromisoformat(result.publish_at_utc.replace("Z", "+00:00"))
+    assert published > datetime.now(timezone.utc)
     row = history.get_slot(slot_key(yesterday, 1))
-    assert row["status"] == "missed"
-    assert row["publish_at_utc"] == "2026-10-30T03:30:00Z"
+    assert row["status"] == "scheduled"
 
 
 def test_missed_slot_manual_recovery_uses_explicit_future_time(tmp_path, monkeypatch):
@@ -515,9 +515,13 @@ def test_missed_slot_manual_recovery_uses_explicit_future_time(tmp_path, monkeyp
     assert state["youtube_schedule_status"] == "scheduled"
 
 
-def test_past_upload_recovery_requires_manual_future_target(tmp_path):
+def test_past_upload_recovery_catches_up_to_next_free_slot(tmp_path, monkeypatch):
+    """A previously failed missed slot is recovered by catching up to the next
+    free future slot instead of requiring an explicit --publish-at target."""
     history = History(tmp_path / "history.db")
     studio = FakeStudio(tmp_path, history)
+    monkeypatch.setattr("purffle_shorts.automation.QualityGate",
+                        lambda _settings: FakeGate())
     run_date = "2026-10-30"
     key = slot_key(run_date, 1)
     nominal = slot_publish_moments(run_date)[1]
@@ -529,11 +533,14 @@ def test_past_upload_recovery_requires_manual_future_target(tmp_path):
         slot=1, run_date=run_date, studio=studio, history=history,
     ).run_slot()
 
-    assert result.ok is False and result.skipped
-    assert "--publish-at" in result.error
-    assert studio.calls == 0
-    assert studio.upload_calls == []
-    assert history.get_slot(key)["status"] == "missed"
+    assert result.ok and result.uploaded
+    assert "--publish-at" not in (result.error or "")
+    assert len(studio.upload_calls) == 1
+    published = datetime.fromisoformat(result.publish_at_utc.replace("Z", "+00:00"))
+    assert published > datetime.now(timezone.utc)
+    state = history.get_slot(key)
+    assert state["status"] == "scheduled"
+    assert state["youtube_schedule_status"] == "scheduled"
 
 
 def test_publish_at_override_requires_explicit_offset_and_future_time(tmp_path):
@@ -740,7 +747,7 @@ def test_workflow_files_select_the_correct_slots():
         assert 'NVIDIA_NIM_MODEL' not in text, path
         assert 'VISUAL_SOURCES: "pixabay,agnes"' in text, path
         assert 'AGNES_IMAGE_MODEL: "agnes-image-2.5-flash"' in text, path
-        assert 'TTS_ENGINE: "edge"' in text, path
+        assert 'TTS_ENGINE: "kokoro"' in text, path
         assert 'YT_PRIVACY: "private"' in text, path
         assert 'KEEP_VIDEOS: "true"' in text, path
         assert 'WATERMARK: "CurioStick"' in text, path
@@ -878,7 +885,9 @@ def test_slot_moments_advance_with_run_date():
 
 # ------------------------------------------------------------------ delayed execution never schedules into the past
 
-def test_delayed_slot_two_is_marked_missed_without_catch_up(tmp_path, monkeypatch):
+def test_delayed_slot_two_catches_up_to_next_free_slot(tmp_path, monkeypatch):
+    """A delayed slot 2 is kept and rescheduled to the next free future slot
+    instead of being marked missed and dropped."""
     history = History(tmp_path / "history.db")
     studio = FakeStudio(tmp_path, history)
     monkeypatch.setattr("purffle_shorts.automation.QualityGate",
@@ -891,13 +900,14 @@ def test_delayed_slot_two_is_marked_missed_without_catch_up(tmp_path, monkeypatc
                           dry_run=False, studio=studio, history=history)
     result = auto.run_slot()
 
-    assert result.ok is False
-    assert result.skipped is True
-    assert "missed slot" in result.error
-    assert studio.calls == 0
-    assert studio.upload_calls == []
+    assert result.ok is True
+    assert result.uploaded is True
+    assert studio.calls == 1
+    assert len(studio.upload_calls) == 1
+    published = datetime.fromisoformat(result.publish_at_utc.replace("Z", "+00:00"))
+    assert published > datetime.now(timezone.utc)
     row = history.get_slot(slot_key(yesterday, 2))
-    assert row["status"] == "missed"
+    assert row["status"] == "scheduled"
 
 
 def test_delayed_slot_three_catches_up_at_a_future_moment(tmp_path, monkeypatch):

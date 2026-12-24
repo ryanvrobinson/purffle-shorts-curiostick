@@ -404,6 +404,55 @@ def cmd_auth(args, s: Settings) -> int:
     return 0
 
 
+def cmd_reauthorize(args, s: Settings) -> int:
+    """Re-authorize YouTube, adding any missing scopes (e.g. yt-analytics.readonly).
+
+    Incremental: Google only prompts consent for scopes the current token does
+    not yet hold. Offline access (refresh token) is preserved and the same OAuth
+    client is used; nothing extra is requested.
+    """
+    from . import youtube
+
+    print("\nYouTube re-authorization (add missing scopes)")
+    print("=" * 50)
+    print("1. A browser window will open to Google's authorization page.")
+    print("2. Sign in to the YouTube channel you want to upload to.")
+    print("3. Grant the additional permission(s) your current token is missing.")
+    print("4. After authorization, the token is saved locally as token.json.")
+    print()
+    print("Existing scopes you already granted are not re-prompted: Google only asks")
+    print("for the newly-added scope(s). Your refresh token and offline access are kept.")
+    print()
+    print("After this command completes, copy the contents of token.json into the")
+    print("YOUTUBE_TOKEN_JSON GitHub Actions secret so unattended runs can upload.")
+    print("Never paste token contents into chat or commit them to version control.")
+    print()
+
+    try:
+        creds = youtube.get_credentials(s, interactive=True, extra_scopes=youtube.auth_scopes(s))
+    except youtube.NotAuthorized as e:
+        print(f"\nRe-authorization failed: {e}")
+        return 1
+
+    held = sorted(set(creds.scopes or []))
+    required = sorted(youtube.auth_scopes(s))
+    missing = [sc for sc in required if sc not in held]
+    print(f"\nRe-authorized. Token saved to {s.token_file}")
+    print(f"Scopes held ({len(held)}):")
+    for sc in held:
+        mark = "  OK " if sc in required else "    "
+        print(f"{mark}{sc}")
+    if missing:
+        print(f"\nScopes still missing ({len(missing)}):")
+        for sc in missing:
+            print(f"  MISSING {sc}")
+        print("Re-run 'purffle-shorts reauthorize' to add them.")
+        return 1
+    print("\nAll required scopes are held. Unattended refreshes will now work.")
+    print("Update the YOUTUBE_TOKEN_JSON GitHub Actions secret with the new token.json contents.")
+    return 0
+
+
 def cmd_history(args, s: Settings) -> int:
     from .history import History
     h = History(s.data_path / "history.db")
@@ -805,6 +854,7 @@ def build_parser() -> argparse.ArgumentParser:
     up.set_defaults(func=cmd_upload)
 
     for name, func, helptext in [("auth", cmd_auth, "connect your YouTube channel (OAuth)"),
+                                 ("reauthorize", cmd_reauthorize, "re-authorize YouTube, adding missing scopes"),
                                  ("doctor", cmd_doctor, "check ffmpeg, the LLM, voices, keys and YouTube setup"),
                                  ("providers", cmd_providers, "list supported LLM providers")]:
         sp = sub.add_parser(name, help=helptext)

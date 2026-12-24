@@ -16,6 +16,7 @@ from datetime import time as dtime
 from pathlib import Path
 
 from .config import Settings
+from .analytics import ANALYTICS_SCOPE
 
 log = logging.getLogger("purffle")
 
@@ -30,7 +31,33 @@ RETRY_STATUS = {500, 502, 503, 504}
 # authorization flow (``purffle-shorts auth``) can repair it.
 _INVALID_GRANT = "invalid_grant"
 
+# Internal-only template strings that must never reach a public video.
+# Legitimate scientific dates, measurements and times (e.g. "66 million years
+# ago", "2 billion years", "09:00 IST" in a story context) are intentionally
+# NOT rejected here — only the slot/publish scheduling boilerplate.
+_INTERNAL_METADATA_MARKERS = (
+    "curioStick short — slot",
+    "curioStick short - slot",
+    "scheduled to go public",
+)
+
 _lock = threading.Lock()
+
+
+def assert_public_metadata(title: str, description: str) -> None:
+    """Reject title/description that contains internal-only template text.
+
+    Called immediately before the YouTube API request so an internal slot /
+    publish-time line can never be published publicly. Scientific dates and
+    times (e.g. "66 million years ago", "2 billion years") are allowed; only
+    the scheduling boilerplate is blocked.
+    """
+    haystack = f"\n{title}\n{description}\n".lower()
+    for marker in _INTERNAL_METADATA_MARKERS:
+        if marker.lower() in haystack:
+            raise ValueError(
+                "Refusing to upload: metadata contains internal-only text that "
+                f"must not be public: {marker!r}")
 
 
 def find_existing_video(yt, marker: str) -> str | None:
@@ -75,8 +102,15 @@ def scopes_for(settings: Settings) -> list[str]:
 
 
 def auth_scopes(settings: Settings) -> list[str]:
-    """Everything the current settings will need; asked for once by the `auth` command."""
-    extra = [SCOPE_READONLY] if settings.learn_from_stats and not settings.youtube_api_key else []
+    """Everything the current settings will need; asked for once by the `auth` command.
+
+    The Analytics feedback loop (channel/video engagement, traffic sources,
+    retention) needs yt-analytics.readonly and is requested with every
+    authorization so the token can never silently lose it. Refresh alone never
+    adds scopes, so the user must re-run `purffle-shorts auth` (or reauthorize)
+    once to grant it; later refreshes are unattended.
+    """
+    extra = [ANALYTICS_SCOPE]
     return list(dict.fromkeys(scopes_for(settings) + extra))
 
 

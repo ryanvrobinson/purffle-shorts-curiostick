@@ -124,14 +124,14 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core espeak-ng
 
       - name: Install CPU-only PyTorch (Kokoro runs locally, no GPU needed)
-        run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+        run: pip install "torch==2.6.0+cpu" --index-url https://download.pytorch.org/whl/cpu
       - name: Install project dependencies (dev + whisper)
         run: pip install -e ".[dev,whisper]"
       - name: Install Kokoro (own step, non-fatal)
         continue-on-error: true
-        run: pip install -e ".[kokoro]"
+        run: pip install --no-deps "kokoro>=0.9,<1.0" soundfile>=0.12
       - name: Cache Kokoro model download
-        run: python -c "from kokoro import KPipeline; KPipeline(lang_code='a')" || true
+        run: python -c "from kokoro import KPipeline; KPipeline(lang_code='a')"
 
       - name: Write YouTube OAuth credentials
         env:

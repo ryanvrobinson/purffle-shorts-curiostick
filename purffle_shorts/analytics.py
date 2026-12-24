@@ -25,6 +25,16 @@ log = logging.getLogger("purffle")
 
 API = "https://www.googleapis.com/youtube/v3/videos"
 
+# YouTube Analytics API v2: channel-level and video-level engagement reports.
+# Requires the youtube.readonly scope plus yt-analytics.readonly; the token
+# granted by `purffle-shorts auth` must cover both. The Data API statistics
+# path (videos().list statistics) keeps working with youtube.readonly alone.
+ANALYTICS_SCOPE = "https://www.googleapis.com/auth/yt-analytics.readonly"
+CHANNEL_IDS = "channel==MINE"
+DAILY_METRICS = "views,engagedViews,averageViewDuration,averageViewPercentage,likes,comments,shares,subscribersGained"
+TRAFFIC_METRICS = "views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage"
+VIDEO_METRICS = "views,engagedViews,averageViewDuration,averageViewPercentage,likes,comments,shares,subscribersGained"
+
 CSV_FIELDS = {
     "views": ("views",),
     "likes": ("likes",),
@@ -218,3 +228,77 @@ def insights(history: History, n: int = 5) -> str:
         sections.append("Use observed patterns cautiously; the metrics do not prove a topic or script caused results.")
     text = "\n".join(sections)
     return text
+
+
+def analytics_service(settings: Settings):
+    """YouTube Analytics API v2 client built on the existing OAuth credentials.
+
+    Reuses :func:`purffle_shorts.youtube.get_credentials` so the same token.json
+    and refresh flow serve uploads and reads. Requires youtube.readonly plus
+    yt-analytics.readonly; a token missing the analytics scope raises
+    NotAuthorized with a re-auth hint — scope upgrades cannot be repaired silently.
+    """
+    from googleapiclient.discovery import build
+
+    from . import youtube
+
+    creds = youtube.get_credentials(
+        settings, interactive=False,
+        extra_scopes=[youtube.SCOPE_READONLY, ANALYTICS_SCOPE],
+    )
+    return build("youtubeAnalytics", "v2", credentials=creds, cache_discovery=False)
+
+
+def _analytics_query(analytics, *, dimensions=None, metrics, start_date, end_date,
+                     filters=None, sort=None, max_results=200):
+    params = {"ids": CHANNEL_IDS, "metrics": metrics,
+              "startDate": start_date, "endDate": end_date, "maxResults": max_results}
+    if dimensions:
+        params["dimensions"] = dimensions
+    if filters:
+        params["filters"] = filters
+    if sort:
+        params["sort"] = sort
+    return analytics.reports().query(**params).execute()
+
+
+def channel_daily_report(analytics, start_date: str, end_date: str):
+    """Channel-level views/engagement by day (YouTube Analytics).
+
+    Returns (rows, column_headers); each row starts with the ISO date.
+    """
+    resp = _analytics_query(
+        analytics, dimensions="day", metrics=DAILY_METRICS,
+        start_date=start_date, end_date=end_date, sort="day",
+    )
+    return resp.get("rows", []), resp.get("columnHeaders", [])
+
+
+def channel_traffic_sources(analytics, start_date: str, end_date: str):
+    """Channel-level traffic by source for one date range."""
+    resp = _analytics_query(
+        analytics, dimensions="insightTrafficSourceType", metrics=TRAFFIC_METRICS,
+        start_date=start_date, end_date=end_date, sort="-views",
+    )
+    return resp.get("rows", []), resp.get("columnHeaders", [])
+
+
+def video_report(analytics, video_id: str, start_date: str, end_date: str):
+    """One video's analytics over a date range (batched per video)."""
+    resp = _analytics_query(
+        analytics, dimensions="day", metrics=VIDEO_METRICS,
+        start_date=start_date, end_date=end_date,
+        filters=f"video=={video_id}", sort="day",
+    )
+    return resp.get("rows", []), resp.get("columnHeaders", [])
+
+
+def audience_retention(analytics, video_id: str, start_date: str, end_date: str):
+    """Audience retention curve for one video over a date range."""
+    resp = _analytics_query(
+        analytics, dimensions="elapsedVideoTimeRatio",
+        metrics="averageViewDuration,averageViewPercentage",
+        start_date=start_date, end_date=end_date,
+        filters=f"video=={video_id}", sort="elapsedVideoTimeRatio",
+    )
+    return resp.get("rows", []), resp.get("columnHeaders", [])

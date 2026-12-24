@@ -382,17 +382,44 @@ _model_cache: dict[str, object] = {}
 def _kokoro(text: str, out: Path, settings: Settings) -> tuple[Path, list[Word], str]:
     try:
         import numpy as np
+        import torch
+    except ImportError as e:
+        raise PermanentError("TTS_ENGINE=kokoro needs:  pip install kokoro soundfile torch") from e
+    torch_version = getattr(torch, "__version__", "unknown")
+    if not callable(getattr(torch.jit, "script", None)):
+        raise PermanentError(
+            "kokoro TTS requires torch.jit.script but torch "
+            f"{torch_version} does not export it. Pin torch to a CPU build that still "
+            "provides torch.jit.script (e.g. torch==2.6.0+cpu)."
+        )
+    try:
+        import kokoro as _kokoro_pkg
         from kokoro import KPipeline
     except ImportError as e:
-        raise PermanentError("TTS_ENGINE=kokoro needs:  pip install kokoro soundfile") from e
+        raise PermanentError("TTS_ENGINE=kokoro needs:  pip install kokoro soundfile torch") from e
+    kokoro_version = getattr(_kokoro_pkg, "__version__", "unknown")
     lang_code, default_voice = KOKORO_LANG.get(settings.language, KOKORO_LANG["en"])
     voice = _pick_voice(settings, default_voice)
+    log.info("Kokoro TTS: engine=kokoro torch=%s kokoro=%s voice=%s lang=%s rate=%s",
+             torch_version, kokoro_version, voice, lang_code, settings.tts_rate)
     with _model_lock:
         pipe = _model_cache.get(f"kokoro-{lang_code}")
         if pipe is None:
-            pipe = _model_cache[f"kokoro-{lang_code}"] = KPipeline(lang_code=lang_code)
-        parts = [np.asarray(audio, dtype=np.float32)
-                 for _, _, audio in pipe(text, voice=voice, speed=_rate_multiplier(settings.tts_rate))]
+            try:
+                pipe = _model_cache[f"kokoro-{lang_code}"] = KPipeline(lang_code=lang_code)
+            except Exception as e:
+                raise PermanentError(
+                    f"kokoro KPipeline failed to initialize (torch {torch_version}, kokoro "
+                    f"{kokoro_version}): {e}"
+                ) from e
+        try:
+            parts = [np.asarray(audio, dtype=np.float32)
+                     for _, _, audio in pipe(text, voice=voice, speed=_rate_multiplier(settings.tts_rate))]
+        except Exception as e:
+            raise PermanentError(
+                f"kokoro synthesis failed (torch {torch_version}, kokoro {kokoro_version}, "
+                f"voice {voice}): {e}"
+            ) from e
     if not parts:
         raise RuntimeError("kokoro produced no audio")
     pcm = (np.clip(np.concatenate(parts), -1, 1) * 32767).astype("<i2")
