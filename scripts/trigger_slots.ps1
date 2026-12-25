@@ -1,7 +1,7 @@
 # CurioStick slot triggers — Windows Task Scheduler.
 #
 # Registers one daily job per publishing slot, each running the slot's GitHub
-# Actions workflow via `gh workflow run` with publish + Instagram opted in.
+# Actions workflow via `gh workflow run` with publish opted in.
 #
 #   Slot 1 -> 06:00 IST (publishes 09:00 IST)
 #   Slot 2 -> 11:00 IST (publishes 14:00 IST)
@@ -23,7 +23,7 @@ $slots = @(
 
 foreach ($slot in $slots) {
     $action = New-ScheduledTaskAction -Execute "gh" `
-        -Argument "workflow run $($slot.Workflow) -f publish=true -f instagram=true"
+        -Argument "workflow run $($slot.Workflow) -f publish=true"
     $trigger = New-ScheduledTaskTrigger -Daily -At $slot.Time
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -StartWhenAvailable -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 5)

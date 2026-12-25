@@ -17,7 +17,6 @@ param(
     [switch]$DryRun,
     [switch]$SkipQuality,
     [switch]$SkipUpload,
-    [switch]$Instagram,
     [string]$EnvFile = ""
 )
 
@@ -75,7 +74,6 @@ try {
     if ($DryRun) { $args += "--dry-run" }
     if ($SkipQuality) { $args += "--skip-quality" }
     if ($SkipUpload) { $args += "--skip-upload" }
-    if ($Instagram) { $args += "--instagram" }
     if ($EnvFile) { $args += "--env-file"; $args += $EnvFile }
     
     Write-Log "Running: python -m purffle_shorts $($args -join ' ')"

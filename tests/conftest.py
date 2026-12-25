@@ -35,7 +35,6 @@ def _clean_env(monkeypatch):
                 "PURFFLE_HOME",
                 "KEEP_WORK",
             )
-            or key.startswith(("INSTAGRAM_", "CLOUDFLARE_R2_", "R2_"))
         ):
             monkeypatch.delenv(key, raising=False)
 

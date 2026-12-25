@@ -510,20 +510,6 @@ def cmd_doctor(args, s: Settings) -> int:
     return 0 if ok else 1
 
 
-def cmd_instagram_doctor(args, s: Settings) -> int:
-    from .instagram import check_instagram_readiness
-
-    del s
-    print("Instagram Reels readiness (read-only checks)\n")
-    checks = check_instagram_readiness()
-    for check in checks:
-        status = "READY" if check.ok is True else "BLOCKED" if check.ok is False else "INFO"
-        print(f" {status}  {check.name}: {check.detail}")
-    ready = bool(checks) and all(check.ok is not False for check in checks)
-    print("\nInstagram Reels ready." if ready else "\nInstagram Reels publishing is blocked.")
-    return 0 if ready else 1
-
-
 def cmd_studio(args, s: Settings) -> int:
     from .studio import serve
     serve(s, host=args.host, port=args.port, open_browser=not args.no_browser)
@@ -625,7 +611,6 @@ def cmd_daily(args, s: Settings) -> int:
         automation = SlotAutomation(
             s, slot=args.slot, run_date=args.date,
             dry_run=not args.publish, skip_quality=args.skip_quality,
-            publish_instagram=args.instagram,
             publish_at_override=getattr(args, "publish_at", None),
         )
         result = automation.run_slot()
@@ -639,10 +624,6 @@ def cmd_daily(args, s: Settings) -> int:
             print(f"  Skipped: {result.skip_reason}")
         if result.uploaded:
             print(f"  Scheduled on YouTube: https://youtube.com/shorts/{result.youtube_id}")
-        if result.instagram_published:
-            print("  Published to Instagram Reels")
-        if result.instagram_error:
-            print(f"  Instagram Reels error: {result.instagram_error}")
         if result.error:
             print(f"  Error: {result.error}")
             return 1
@@ -653,7 +634,6 @@ def cmd_daily(args, s: Settings) -> int:
         dry_run=args.dry_run,
         skip_quality=args.skip_quality,
         skip_upload=True,
-        skip_instagram=not args.instagram,
     )
     result = automation.run_once()
 
@@ -662,11 +642,6 @@ def cmd_daily(args, s: Settings) -> int:
             print(f"âœ… Daily run completed: {result.video_result.title}")
             if result.uploaded:
                 print("  â†’ Uploaded to YouTube")
-            if result.instagram_published:
-                print("  â†’ Published to Instagram Reels")
-        if result.instagram_error:
-            print(f"  Instagram Reels error: {result.instagram_error}")
-            return 1
         if not result.video_result:
             print(f"âœ… Daily run: {result.error}")
         return 0
@@ -732,7 +707,7 @@ def cmd_research(args, s: Settings) -> int:
     """Refresh the curated competitor research report (data/research/latest.json)."""
     del args
     from .outlier_lab import Researcher
-    report = Researcher(s).refresh()
+    Researcher(s).refresh()
     summary, msg = research_context(s)
     print(f"\n{msg}")
     if summary:
@@ -770,16 +745,7 @@ def build_parser() -> argparse.ArgumentParser:
                        help="explicit future timestamp with timezone offset, for a missed slot retry")
     daily.add_argument("--publish", action="store_true",
                        help="actually schedule the video on YouTube; without it the run is dry-run only")
-    daily.add_argument("--instagram", action="store_true", help="enable Instagram Reels publishing")
     daily.set_defaults(func=cmd_daily)
-
-    ig = sub.add_parser("instagram", help="Instagram Reels integration")
-    ig_sub = ig.add_subparsers(dest="instagram_command", required=True)
-    ig_doctor = ig_sub.add_parser(
-        "doctor", help="verify Meta account, permissions, token, and selected video host (read-only)"
-    )
-    ig_doctor.add_argument("--env-file")
-    ig_doctor.set_defaults(func=cmd_instagram_doctor)
 
     m = sub.add_parser("make", help="make one video now")
     _common(m)

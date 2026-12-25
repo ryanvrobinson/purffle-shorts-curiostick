@@ -72,7 +72,7 @@ class TestDailyRunTracker:
         assert run_id > 0
 
         tracker.complete_run(run_id, video_id=1, quality_passed=True,
-                           uploaded=True, instagram_published=False)
+                           uploaded=True)
 
         run = tracker.get_today_run(run_date)
         assert run is not None
@@ -89,7 +89,7 @@ class TestDailyRunTracker:
 
         run_id = tracker.start_run(run_date)
         tracker.complete_run(run_id, video_id=1, quality_passed=True,
-                           uploaded=False, instagram_published=False)
+                           uploaded=False)
 
         assert tracker.has_completed_run_today(run_date) is True
 
@@ -109,8 +109,7 @@ class TestDailyRunTracker:
         run_id = tracker.start_run(run_date)
 
         tracker.complete_run(run_id, video_id=None, quality_passed=False,
-                           uploaded=False, instagram_published=False,
-                           error="Generation failed")
+                           uploaded=False, error="Generation failed")
 
         run = tracker.get_today_run(run_date)
         assert run["status"] == "failed"
@@ -211,11 +210,6 @@ class TestDailyAutomation:
     @pytest.mark.skip(reason="Requires YouTube API credentials")
     def test_upload_limit_enforcement(self, settings):
         """Test that daily upload limit is enforced."""
-        pass
-
-    @pytest.mark.skip(reason="Requires Instagram API credentials")
-    def test_instagram_publishing(self, settings):
-        """Test Instagram Reels publishing workflow."""
         pass
 
 class TestSlotAuthAndRender:

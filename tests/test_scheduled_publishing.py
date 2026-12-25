@@ -25,7 +25,6 @@ from purffle_shorts.automation import (
 )
 from purffle_shorts.config import ConfigError, Settings
 from purffle_shorts.history import History
-from purffle_shorts.instagram import InstagramError
 from purffle_shorts.pipeline import Result
 from purffle_shorts.quality import QualityCheck, QualityReport
 
@@ -280,165 +279,6 @@ def test_duplicate_slot_is_not_uploaded_twice(tmp_path, monkeypatch):
     assert r2.ok is True
     assert r2.youtube_id == "vid-slot-1"
     assert len(studio.upload_calls) == 1  # no re-upload
-
-
-def test_slot_publishes_instagram_for_the_same_scheduled_video(tmp_path, monkeypatch):
-    history = History(tmp_path / "history.db")
-    studio = FakeStudio(tmp_path, history)
-    monkeypatch.setattr("purffle_shorts.automation.QualityGate", lambda _settings: FakeGate())
-    calls = []
-
-    def publish_instagram(settings, result, *, publish_at, state_key, state_store):
-        calls.append(
-            (settings, result, {
-                "publish_at": publish_at,
-                "state_key": state_key,
-                "state_store": state_store,
-            })
-        )
-        return True
-
-    monkeypatch.setattr("purffle_shorts.instagram.publish_reel", publish_instagram)
-    settings = Settings(output_dir=str(tmp_path / "out"), data_dir=str(tmp_path / "data"))
-    run_date = future_run_date()
-    automation = SlotAutomation(
-        settings,
-        slot=1,
-        run_date=run_date,
-        dry_run=False,
-        studio=studio,
-        history=history,
-        publish_instagram=True,
-    )
-
-    result = automation.run_slot()
-
-    assert result.ok and result.uploaded and result.instagram_published
-    assert result.instagram_error == ""
-    assert len(studio.upload_calls) == 1
-    assert len(calls) == 1
-    assert calls[0][1] is result.video_result
-    assert calls[0][2]["state_key"] == slot_key(run_date, 1)
-    assert calls[0][2]["state_store"] is history
-    assert calls[0][2]["publish_at"] == slot_publish_moments(run_date)[1]
-    assert history.get_slot(slot_key(run_date, 1))["video_id"] == result.video_result.record_id
-
-
-def test_instagram_failure_recovers_without_reuploading_youtube(tmp_path, monkeypatch):
-    from purffle_shorts.instagram import InstagramError
-
-    history = History(tmp_path / "history.db")
-    studio = FakeStudio(tmp_path, history)
-    monkeypatch.setattr("purffle_shorts.automation.QualityGate", lambda _settings: FakeGate())
-    calls = {"publish": 0, "resume": 0}
-
-    def fail_instagram(_settings, _result, *, publish_at, state_key, state_store):
-        calls["publish"] += 1
-        state_store.save_slot_instagram_state(
-            state_key,
-            {"status": "processing", "container_id": "container-id", "video_url": "https://cdn.test/reel.mp4"},
-        )
-        raise InstagramError("processing timed out")
-
-    def resume_instagram(_settings, *, state_key, state_store, publish_at):
-        calls["resume"] += 1
-        return True
-
-    monkeypatch.setattr("purffle_shorts.instagram.publish_reel", fail_instagram)
-    monkeypatch.setattr("purffle_shorts.instagram.resume_reel", resume_instagram)
-    settings = Settings(output_dir=str(tmp_path / "out"), data_dir=str(tmp_path / "data"))
-    run_date = future_run_date()
-    automation = SlotAutomation(
-        settings, slot=2, run_date=run_date, studio=studio, history=history, publish_instagram=True
-    )
-
-    first = automation.run_slot()
-    assert first.ok and first.uploaded
-    assert first.instagram_error == "processing timed out"
-    assert first.instagram_published is False
-
-    retry = automation.run_slot()
-    assert retry.ok and retry.skipped and retry.instagram_published
-    assert retry.instagram_error == ""
-    assert calls == {"publish": 1, "resume": 1}
-    assert len(studio.upload_calls) == 1
-
-
-def test_instagram_failure_keeps_youtube_scheduled_and_retry_does_not_reupload(
-    tmp_path, monkeypatch
-):
-    history = History(tmp_path / "history.db")
-    studio = FakeStudio(tmp_path, history)
-    monkeypatch.setattr("purffle_shorts.automation.QualityGate", lambda _settings: FakeGate())
-    publish_calls = 0
-
-    def publish_instagram(_settings, _result, *, publish_at, state_key, state_store):
-        nonlocal publish_calls
-        publish_calls += 1
-        if publish_calls == 1:
-            raise InstagramError("Instagram service unavailable")
-        return True
-
-    monkeypatch.setattr("purffle_shorts.instagram.publish_reel", publish_instagram)
-    settings = Settings(output_dir=str(tmp_path / "out"), data_dir=str(tmp_path / "data"))
-    run_date = future_run_date()
-    first = SlotAutomation(
-        settings,
-        slot=2,
-        run_date=run_date,
-        studio=studio,
-        history=history,
-        publish_instagram=True,
-    ).run_slot()
-
-    assert first.ok and first.uploaded
-    assert first.instagram_error == "Instagram service unavailable"
-    assert history.is_slot_done(slot_key(run_date, 2))
-    state = history.get_slot(slot_key(run_date, 2))
-    assert state["generation_status"] == "succeeded"
-    assert state["render_status"] == "succeeded"
-    assert state["youtube_upload_status"] == "succeeded"
-    assert state["youtube_schedule_status"] == "scheduled"
-    assert state["instagram_status"] == "failed"
-
-    retry = SlotAutomation(
-        settings,
-        slot=2,
-        run_date=run_date,
-        studio=studio,
-        history=history,
-        publish_instagram=True,
-    ).run_slot()
-
-    assert retry.ok and retry.skipped and retry.instagram_published
-    assert len(studio.upload_calls) == 1
-    assert publish_calls == 2
-
-
-def test_instagram_retry_uses_the_youtube_slot_catch_up_time(tmp_path, monkeypatch):
-    history = History(tmp_path / "history.db")
-    run_date = future_run_date()
-    key = slot_key(run_date, 1)
-    target = slot_publish_moments(run_date)[1] + timedelta(days=1)
-    history.record_slot(key, run_date, 1, Y.to_rfc3339(target), "scheduled", youtube_id="yt-id")
-    history.save_slot_instagram_state(key, {"status": "ready", "container_id": "container-id"})
-    studio = FakeStudio(tmp_path, history)
-    calls = []
-    def resume_instagram(_settings, *, state_key, state_store, publish_at):
-        calls.append(publish_at)
-        return True
-
-    monkeypatch.setattr("purffle_shorts.instagram.resume_reel", resume_instagram)
-    settings = Settings(output_dir=str(tmp_path / "out"), data_dir=str(tmp_path / "data"))
-    automation = SlotAutomation(
-        settings, slot=1, run_date=run_date, studio=studio, history=history, publish_instagram=True
-    )
-
-    result = automation.run_slot()
-
-    assert result.ok and result.skipped and result.instagram_published
-    assert calls == [target]
-    assert result.publish_at_utc == Y.to_rfc3339(target)
 
 
 def test_dry_run_never_publishes(tmp_path, monkeypatch):
@@ -709,11 +549,11 @@ EXPECTED_WORKFLOWS = {
         "publish_utc": "03:30", "publish_ist": "09:00 AM",
     },
     ".github/workflows/curiostick-slot-2.yml": {
-        "slot": "2", "cron": "30 8 * * *",
+        "slot": "2", "cron": "30 5 * * *",
         "publish_utc": "08:30", "publish_ist": "2:00 PM",
     },
     ".github/workflows/curiostick-slot-3.yml": {
-        "slot": "3", "cron": "30 13 * * *",
+        "slot": "3", "cron": "30 10 * * *",
         "publish_utc": "13:30", "publish_ist": "7:00 PM",
     },
 }
@@ -732,11 +572,9 @@ def test_workflow_files_select_the_correct_slots():
         assert "$GITHUB_STEP_SUMMARY" in text, path                 # readable run summary
         if exp["slot"] in ("1", "2"):
             assert "manual runs publish by default" in text
-            assert "default: true" in text
-            assert 'ALIGN: "faster-whisper"' in text
-            assert 'pip install -e ".[dev,whisper]"' in text
-        else:
-            assert 'default: false' in text
+        assert "default: true" in text
+        assert 'ALIGN: "faster-whisper"' in text
+        assert 'pip install -e ".[dev,whisper]"' in text
         assert '${{ github.event_name }}" = "schedule"' in text, path  # scheduled runs pass --publish
         assert 'LLM_PROVIDER: "nvidia"' in text, path
         assert 'NVIDIA_MODEL: "nvidia/nemotron-3.5-super-vl-120b-a12b"' in text, path
@@ -752,11 +590,16 @@ def test_workflow_files_select_the_correct_slots():
         assert 'KEEP_VIDEOS: "true"' in text, path
         assert 'WATERMARK: "CurioStick"' in text, path
         assert 'TARGET_SECONDS: "30"' in text, path
-        assert "INSTAGRAM_ENABLED: ${{ vars.INSTAGRAM_ENABLED || 'false' }}" in text, path
-        assert "INSTAGRAM_VIDEO_HOST: ${{ vars.INSTAGRAM_VIDEO_HOST || 'cloudinary' }}" in text, path
-        assert "INSTAGRAM_EXPECTED_USERNAME:" in text, path
-        assert "${{ secrets.CLOUDINARY_API_SECRET }}" in text, path
-        assert 'description: "Publish this slot to Instagram Reels (default: disabled)"' in text, path
+        assert "INSTAGRAM_ENABLED" not in text, path
+        assert "INSTAGRAM_VIDEO_HOST" not in text, path
+        assert "INSTAGRAM_EXPECTED_USERNAME" not in text, path
+        assert "INSTAGRAM_APP_ID" not in text, path
+        assert "secrets.CLOUDINARY_API_SECRET" not in text, path
+        assert "secrets.CLOUDINARY_API_KEY" not in text, path
+        assert "secrets.R2_ACCESS_KEY" not in text, path
+        assert "secrets.R2_SECRET_KEY" not in text, path
+        assert "Publish this slot to Instagram Reels" not in text, path
+        assert "${{ inputs.instagram }}" not in text, path
         assert "RUN_DATE_OVERRIDE: ${{ inputs.date }}" in text, path
         assert "set the original date when retrying a prior run" in text, path
 
@@ -782,18 +625,17 @@ def test_daily_parser_slot_flags(tmp_path, monkeypatch):
     from purffle_shorts.cli import build_parser, build_settings
     monkeypatch.chdir(tmp_path)
     args = build_parser().parse_args(["daily", "--slot", "2", "--date", "2026-10-31",
-                                      "--publish", "--instagram", "--publish-at",
+                                      "--publish", "--publish-at",
                                       "2026-11-02T14:00:00+05:30", "--verbose"])
     assert args.slot == 2
     assert args.date == "2026-10-31"
     assert args.publish is True
-    assert args.instagram is True
     assert args.publish_at == "2026-11-02T14:00:00+05:30"
     s = build_settings(args)
     assert s.timezone == "Asia/Kolkata"
 
 
-def test_instagram_failure_does_not_fail_successful_youtube_slot_cli(monkeypatch, capsys):
+def test_daily_slot_reports_youtube_schedule_without_instagram(monkeypatch, capsys):
     from types import SimpleNamespace
 
     from purffle_shorts import automation
@@ -801,21 +643,20 @@ def test_instagram_failure_does_not_fail_successful_youtube_slot_cli(monkeypatch
 
     result = SlotRunResult(
         ok=True, slot=1, run_date="2026-10-31", key="2026-10-31-slot-1",
-        uploaded=True, youtube_id="yt-id", instagram_error="Meta service unavailable",
+        uploaded=True, youtube_id="yt-id",
     )
     monkeypatch.setattr(
         automation, "SlotAutomation",
         lambda *_args, **_kwargs: SimpleNamespace(run_slot=lambda: result),
     )
     args = SimpleNamespace(
-        slot=1, date="2026-10-31", publish=True, skip_quality=False,
-        instagram=True, publish_at=None,
+        slot=1, date="2026-10-31", publish=True, skip_quality=False, publish_at=None,
     )
 
     assert cmd_daily(args, Settings()) == 0
     output = capsys.readouterr().out
     assert "Scheduled on YouTube" in output
-    assert "Instagram Reels error: Meta service unavailable" in output
+    assert "Instagram" not in output
 
 
 def test_invalid_slot_is_rejected():
